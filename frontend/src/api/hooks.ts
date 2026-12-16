@@ -1,19 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from './client'
-import { isJobActive, type JobStatus } from './types'
+import { isJobActive, type Job } from './types'
 
 // 服务端状态统一交给 TanStack Query（技术方案第 9 节）；
 // 界面卸载只停止轮询，不取消后台任务。
 
 const ACTIVE_REFRESH_MS = 1000
-const IDLE_REFRESH_MS = 10000
+const IDLE_REFRESH_MS = 8000
 
 export function useHealth() {
-  return useQuery({
-    queryKey: ['health'],
-    queryFn: api.health,
-    refetchInterval: 15000,
-  })
+  return useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 15000 })
 }
 
 export function useProjects() {
@@ -46,9 +42,7 @@ export function useSubmitRun(projectId: string | undefined) {
       if (!projectId) throw new Error('缺少项目 ID')
       return api.submitRun(projectId, { input })
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['jobs'] })
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
   })
 }
 
@@ -57,7 +51,6 @@ export function useProjectJobs(projectId: string | undefined) {
     queryKey: ['jobs', { project_id: projectId }],
     queryFn: () => api.listJobs({ project_id: projectId, page: 1, page_size: 50 }),
     enabled: Boolean(projectId),
-    // 存在非终态任务时加快轮询；全部终态后降频
     refetchInterval: (query) => {
       const items = query.state.data?.items
       if (!items || items.length === 0) return IDLE_REFRESH_MS
@@ -66,7 +59,7 @@ export function useProjectJobs(projectId: string | undefined) {
   })
 }
 
-export function useJobs(status: JobStatus | undefined) {
+export function useJobs(status: Job['status'] | undefined) {
   return useQuery({
     queryKey: ['jobs', { status }],
     queryFn: () => api.listJobs({ status, page: 1, page_size: 50 }),
@@ -84,6 +77,96 @@ export function useCancelJob() {
     mutationFn: (jobId: string) => api.cancelJob(jobId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
   })
+}
+
+// ---------- M1 ----------
+
+export function useCharacters() {
+  return useQuery({ queryKey: ['characters'], queryFn: api.listCharacters })
+}
+
+export function useCharacter(id: string | undefined) {
+  return useQuery({
+    queryKey: ['character', id],
+    queryFn: () => api.getCharacter(id!),
+    enabled: Boolean(id),
+  })
+}
+
+export function useCreateCharacter() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: api.createCharacter,
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['characters'] }),
+  })
+}
+
+export function useGenerateCharacterImage(characterId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (prompt: string) => api.generateCharacterImage(characterId, prompt),
+    onSuccess: () => {
+      // 生成是异步任务：先刷新任务，由轮询带动角色刷新
+      queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+  })
+}
+
+export function useAssets(kind?: string) {
+  return useQuery({ queryKey: ['assets', kind ?? 'all'], queryFn: () => api.listAssets({ kind }) })
+}
+
+export function useImports() {
+  return useQuery({ queryKey: ['imports'], queryFn: api.listImports, refetchInterval: 2000 })
+}
+
+// ---------- M2/M3/M4 工作台 ----------
+
+export function useWorkbench(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ['workbench', projectId],
+    enabled: Boolean(projectId),
+    queryFn: async () => {
+      if (!projectId) throw new Error('缺少项目 ID')
+      const [input, analysis, lyrics, storyboards, composition, renders] = await Promise.all([
+        api.getProjectInput(projectId).catch(() => null),
+        api.listAnalysis(projectId).catch(() => []),
+        api.listLyrics(projectId).catch(() => []),
+        api.listStoryboards(projectId).catch(() => []),
+        api.getComposition(projectId).catch(() => null),
+        api.listRenders(projectId).catch(() => []),
+      ])
+      return { input, analysis, lyrics, storyboards, composition, renders }
+    },
+    // 工作台聚合数据：固定短轮询，后台任务完成后界面自动跟进
+    refetchInterval: 2500,
+  })
+}
+
+export function useRendersChecks(renderId: string | undefined) {
+  return useQuery({
+    queryKey: ['checks', renderId],
+    queryFn: () => api.listChecks(renderId!),
+    enabled: Boolean(renderId),
+    refetchInterval: 3000,
+  })
+}
+
+export function usePublishRuns(renderId: string | undefined) {
+  return useQuery({
+    queryKey: ['publish-runs', renderId],
+    queryFn: () => api.listPublishRuns({ render_id: renderId }),
+    enabled: Boolean(renderId),
+    refetchInterval: 3000,
+  })
+}
+
+export function useAccounts() {
+  return useQuery({ queryKey: ['accounts'], queryFn: api.listAccounts })
+}
+
+export function useProviders() {
+  return useQuery({ queryKey: ['providers'], queryFn: api.listProviders })
 }
 
 export function errorMessage(error: unknown): string {

@@ -1,4 +1,4 @@
-// 与后端 schemas.py 对应的类型。
+// 与后端 schemas / 路由响应对应的类型。
 // 后续里程碑用 openapi-typescript 从 /api/openapi.json 生成，替换手写类型。
 
 export interface PageMeta {
@@ -87,9 +87,234 @@ export interface Health {
   worker_kinds: string[]
 }
 
-// 非终态任务：需要轮询刷新
 export const ACTIVE_JOB_STATUSES: JobStatus[] = ['queued', 'running', 'waiting_external']
 
 export function isJobActive(status: JobStatus): boolean {
   return ACTIVE_JOB_STATUSES.includes(status)
+}
+
+// ---------- M1：角色 / 素材 / 导入 ----------
+
+export interface CharacterImage {
+  id: string
+  asset_id: string
+  is_primary: boolean
+  source: string
+  created_at: string
+}
+
+export interface Character {
+  id: string
+  name: string
+  description: string
+  tags: string[]
+  status: 'active' | 'archived'
+  revision: number
+  created_at: string
+  updated_at: string
+  images: CharacterImage[]
+}
+
+export interface MediaInfo {
+  duration_ms?: number | null
+  width?: number | null
+  height?: number | null
+  fps?: string
+  has_audio?: boolean
+  format_name?: string
+  probe_error?: string
+}
+
+export interface Asset {
+  id: string
+  kind: 'audio' | 'video' | 'image'
+  original_name: string
+  size_bytes: number
+  checksum: string
+  media_info: MediaInfo | null
+  source: string
+  source_url: string | null
+  created_at: string
+}
+
+export interface ImportResultItem {
+  type: string
+  asset_id?: string
+  error?: string
+}
+
+export interface ImportRecord {
+  id: string
+  kind: string
+  url: string
+  status: string
+  results: ImportResultItem[]
+  created_at: string
+}
+
+// ---------- M2：输入 / 分析 / 歌词 / 分镜 ----------
+
+export interface ProjectInput {
+  id: string
+  project_id: string
+  character_id: string | null
+  character_image_id: string | null
+  main_audio_asset_id: string | null
+  extra_asset_ids: string[]
+  description: string
+  revision: number
+  created_at: string
+}
+
+export interface AnalysisRevision {
+  id: string
+  result: { duration_ms?: number; sections?: Array<Record<string, unknown>>; tempo_bpm?: number }
+  provider_config_snapshot: Record<string, unknown>
+  created_at: string
+}
+
+export interface LyricsLine {
+  start_ms: number
+  end_ms: number
+  text: string
+  word_times?: Array<{ char: string; start_ms: number; end_ms: number }>
+}
+
+export interface LyricsRevision {
+  id: string
+  kind: 'recognized' | 'manual'
+  text: string
+  lines: LyricsLine[]
+  alignment_precision: 'sentence' | 'word' | 'none'
+  source: string
+  based_on_revision_id: string | null
+  revision: number
+  created_at: string
+}
+
+export interface ShotOutput {
+  id: string
+  status: string
+  is_selected: boolean
+  actual_info: Record<string, unknown>
+  video_asset_id: string | null
+  created_at: string
+}
+
+export interface ShotPrompt {
+  id: string
+  internal: Record<string, unknown>
+  final_request: Record<string, unknown>
+  source: string
+  revision: number
+}
+
+export interface Shot {
+  id: string
+  seq: number
+  start_ms: number
+  end_ms: number
+  target_duration_ms: number
+  scene: string
+  character: string | null
+  action: string
+  camera: string
+  emotion: string
+  asset_refs: string[]
+  transition: string
+  revision: number
+  prompt: ShotPrompt | null
+  outputs: ShotOutput[]
+}
+
+export interface StoryboardRevision {
+  id: string
+  status: 'draft' | 'confirmed'
+  note: string
+  revision: number
+  created_at: string
+  shots: Shot[]
+}
+
+// ---------- M3：合成 / 渲染 / 检查 ----------
+
+export interface TimelineSegment {
+  shot_output_id: string
+  start_ms: number
+  end_ms: number
+  volume?: number
+}
+
+export interface CompositionRevision {
+  id: string
+  project_id: string
+  timeline: TimelineSegment[]
+  subtitle_style: Record<string, unknown>
+  output_spec: Record<string, unknown>
+  revision: number
+  created_at: string
+}
+
+export interface Render {
+  id: string
+  status: string
+  duration_ms: number | null
+  specs: Record<string, unknown>
+  video_asset_id: string | null
+  error: string | null
+  composition_revision_id: string | null
+  created_at: string
+}
+
+export interface CheckItem {
+  code: string
+  level: 'block' | 'warn' | 'info'
+  message: string
+  time_ms?: number
+}
+
+export interface CheckReport {
+  id: string
+  kind: 'auto' | 'manual'
+  passed: boolean
+  items: CheckItem[]
+  human_confirmed: boolean
+  created_at: string
+}
+
+// ---------- M4：账号 / 发布 ----------
+
+export interface PlatformAccount {
+  id: string
+  platform: string
+  name: string
+  identity: string
+  auth_ref: string
+  status: string
+  created_at: string
+}
+
+export interface PublishRun {
+  id: string
+  account_id: string
+  render_id: string
+  title: string
+  status: string
+  platform_work_id: string | null
+  platform_url: string | null
+  output_summary: Record<string, unknown> | null
+  error: string | null
+  created_at: string
+  finished_at: string | null
+}
+
+// ---------- 设置 ----------
+
+export interface ProviderConfig {
+  id: string
+  capability: string
+  adapter_type: string
+  name: string
+  config: Record<string, unknown>
+  is_default: boolean
 }

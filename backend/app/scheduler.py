@@ -200,7 +200,8 @@ class JobScheduler:
                 payload=dict(job.payload or {}),
                 project_id=job.project_id,
                 attempt_no=attempt_no,
-                session_factory=self.db.session_factory,
+                # 带提交语义的会话作用域（Database.session）；处理器退出 with 即提交
+                session_factory=self.db.session,
                 storage_root=self.settings.data_dir,
                 cancel_check=cancel_check,
             )

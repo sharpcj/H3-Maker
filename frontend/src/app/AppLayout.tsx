@@ -18,8 +18,17 @@ export function AppLayout() {
             <NavLink to="/" end className={navLinkClass}>
               项目
             </NavLink>
+            <NavLink to="/characters" className={navLinkClass}>
+              角色资产
+            </NavLink>
+            <NavLink to="/assets" className={navLinkClass}>
+              媒体素材
+            </NavLink>
             <NavLink to="/jobs" className={navLinkClass}>
               任务中心
+            </NavLink>
+            <NavLink to="/settings" className={navLinkClass}>
+              设置
             </NavLink>
           </nav>
           <span className="ml-auto text-xs text-slate-400">

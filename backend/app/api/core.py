@@ -1,7 +1,4 @@
-"""API 路由：/api/v1。
-
-耗时命令只提交任务并返回 202（job_id + run_id），不在请求内执行长耗时操作。
-"""
+"""核心路由：健康检查、项目、运行、任务。"""
 
 from __future__ import annotations
 
@@ -9,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from . import schemas, services
-from .config import Settings, get_settings
-from .db import Database
-from .domain import Job, JobStatus, WorkflowRun
-from .jobs_registry import registered_kinds
+from .. import schemas, services
+from ..config import Settings
+from ..db import Database
+from ..domain import Job, JobStatus, WorkflowRun
+from ..jobs_registry import registered_kinds
 
 router = APIRouter()
 
@@ -32,7 +29,9 @@ def get_session(request: Request):
         session.close()
 
 
-SessionDep = Depends(get_session)
+# scope="function"：会话在端点返回后立即提交（早于响应发送给客户端），
+# 避免“响应已到达但数据未提交”的竞态（FastAPI 0.168 依赖退出时序）。
+SessionDep = Depends(get_session, scope="function")
 
 
 # ---------- 健康检查 ----------

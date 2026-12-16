@@ -1,0 +1,114 @@
+"""M1 测试：素材上传/范围请求/删除、角色参考图、抖音链接导入（模拟）。"""
+
+from __future__ import annotations
+
+import io
+import wave
+
+from app.png_gen import render_png
+
+
+def make_wav(seconds: float = 0.5, rate: int = 8000) -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * int(rate * seconds))
+    return buf.getvalue()
+
+
+def make_png(seed: int = 1) -> bytes:
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "t.png"
+        render_png(path, width=64, height=64, seed=seed)
+        return path.read_bytes()
+
+
+def test_upload_asset_with_probe(client):
+    response = client.post(
+        "/api/v1/assets",
+        files={"file": ("song.wav", make_wav(), "audio/wav")},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["kind"] == "audio"
+    assert body["media_info"]["duration_ms"] in (500, 501, 499)
+    assert body["checksum"]
+
+
+def test_asset_content_range(client):
+    response = client.post("/api/v1/assets", files={"file": ("song.wav", make_wav(), "audio/wav")})
+    asset_id = response.json()["id"]
+
+    full = client.get(f"/api/v1/assets/{asset_id}/content")
+    assert full.status_code == 200
+
+    ranged = client.get(f"/api/v1/assets/{asset_id}/content", headers={"Range": "bytes=0-99"})
+    assert ranged.status_code == 206
+    assert ranged.headers["content-range"].startswith("bytes 0-99/")
+    assert len(ranged.content) == 100
+
+
+def test_delete_asset(client):
+    response = client.post("/api/v1/assets", files={"file": ("song.wav", make_wav(), "audio/wav")})
+    asset_id = response.json()["id"]
+    assert client.delete(f"/api/v1/assets/{asset_id}").status_code == 204
+    assert client.get(f"/api/v1/assets/{asset_id}").status_code == 404
+
+
+def test_character_images_flow(client, scheduler):
+    character = client.post("/api/v1/characters", json={"name": "小夏", "tags": ["主角"]}).json()
+    cid = character["id"]
+
+    upload = client.post(
+        f"/api/v1/characters/{cid}/images",
+        files={"file": ("ref.png", make_png(3), "image/png")},
+    )
+    assert upload.status_code == 201
+    image_id = upload.json()["id"]
+
+    # 设置主参考图
+    assert client.patch(f"/api/v1/characters/{cid}/images/{image_id}/primary").status_code == 200
+    detail = client.get(f"/api/v1/characters/{cid}").json()
+    assert detail["images"][0]["is_primary"] is True
+
+    # 生成新参考图（模拟图片服务）
+    generate = client.post(f"/api/v1/characters/{cid}/images/generate", json={"prompt": "舞台剪影"})
+    assert generate.status_code == 202
+    scheduler.run_once()
+    scheduler._wait_in_flight()
+
+    detail = client.get(f"/api/v1/characters/{cid}").json()
+    generated = [img for img in detail["images"] if img["source"] == "generated"]
+    assert len(generated) == 1
+
+
+def test_douyin_import_partial_and_retry(client, scheduler):
+    # failvideo：视频部分模拟失败，音频成功 → partial
+    create = client.post("/api/v1/imports", json={"url": "https://v.douyin.example/failvideo"})
+    assert create.status_code == 202
+    scheduler.run_once()
+    scheduler._wait_in_flight()
+
+    imports = client.get("/api/v1/imports").json()
+    record = imports[0]
+    assert record["status"] == "partial"
+    errors = [item for item in record["results"] if item.get("error")]
+    assert errors and errors[0]["type"] == "video"
+
+    # 有失败项可重试（提交重试任务）
+    retry = client.post(f"/api/v1/imports/{record['id']}/retry")
+    assert retry.status_code == 202
+
+    # 正常链接：全部成功
+    client.post("/api/v1/imports", json={"url": "https://v.douyin.example/ok"})
+    scheduler.run_once()
+    scheduler._wait_in_flight()
+    imports = client.get("/api/v1/imports").json()
+    ok_record = next(r for r in imports if r["url"].endswith("/ok"))
+    assert ok_record["status"] == "succeeded"
+    assert all(item.get("asset_id") for item in ok_record["results"])

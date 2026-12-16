@@ -171,6 +171,279 @@ class Job(Base):
     )
 
 
+class Asset(Base):
+    """受管媒体素材。文件通过 ID 引用，前端不依赖服务器绝对路径。"""
+
+    __tablename__ = "assets"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(20), index=True)  # audio | video | image
+    managed_path: Mapped[str] = mapped_column(String(500))  # 相对数据目录
+    original_name: Mapped[str] = mapped_column(String(500))
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    checksum: Mapped[str] = mapped_column(String(64), default="")
+    media_info: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # ffprobe 结果
+    source: Mapped[str] = mapped_column(String(30), default="upload")  # upload | douyin_import | generated
+    source_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class Character(Base):
+    __tablename__ = "characters"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default=ProjectStatus.active.value)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    images: Mapped[list[CharacterImage]] = relationship(
+        back_populates="character", cascade="all, delete-orphan", order_by="CharacterImage.created_at"
+    )
+
+
+class CharacterImage(Base):
+    __tablename__ = "character_images"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), index=True)
+    asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id"))
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    source: Mapped[str] = mapped_column(String(30), default="upload")  # upload | generated
+    generation_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    character: Mapped[Character] = relationship(back_populates="images")
+    asset: Mapped[Asset] = relationship()
+
+
+class ImportRecord(Base):
+    """抖音链接导入记录：分别记录视频/音频获取结果，允许部分成功后重试。"""
+
+    __tablename__ = "import_records"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(30), default="douyin")
+    url: Mapped[str] = mapped_column(String(2000))
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|succeeded|partial|failed
+    results: Mapped[list] = mapped_column(JSON, default=list)
+    # 形如 [{"type": "video", "asset_id": "..."} 或 {"type": "video", "error": "..."}]
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ProviderConfig(Base):
+    """服务配置：能力 + 适配器类型 + 连接配置 + 默认参数。"""
+
+    __tablename__ = "provider_configs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    capability: Mapped[str] = mapped_column(String(30), index=True)
+    adapter_type: Mapped[str] = mapped_column(String(50))
+    name: Mapped[str] = mapped_column(String(200))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class ProjectInput(Base):
+    """项目输入：角色、参考图、主音频与其他媒体，带版本。"""
+
+    __tablename__ = "project_inputs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    character_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id"), nullable=True)
+    character_image_id: Mapped[str | None] = mapped_column(ForeignKey("character_images.id"), nullable=True)
+    main_audio_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
+    extra_asset_ids: Mapped[list] = mapped_column(JSON, default=list)
+    description: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class AnalysisRevision(Base):
+    __tablename__ = "analysis_revisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    provider_config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    result: Mapped[dict] = mapped_column(JSON, default=dict)  # duration_ms/sections/mood/tempo
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class LyricsRevision(Base):
+    """歌词版本：区分识别文本、时间对齐结果与人工修订。"""
+
+    __tablename__ = "lyrics_revisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20), default="manual")  # recognized | manual
+    text: Mapped[str] = mapped_column(Text, default="")
+    lines: Mapped[list] = mapped_column(JSON, default=list)  # [{start_ms,end_ms,text,word_times?}]
+    alignment_precision: Mapped[str] = mapped_column(String(20), default="none")  # sentence|word|none
+    source: Mapped[str] = mapped_column(String(50), default="manual")
+    based_on_revision_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class StoryboardRevision(Base):
+    __tablename__ = "storyboard_revisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | confirmed
+    based_on: Mapped[dict] = mapped_column(JSON, default=dict)  # 输入指纹快照
+    note: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    shots: Mapped[list[Shot]] = relationship(
+        back_populates="storyboard", cascade="all, delete-orphan", order_by="Shot.seq"
+    )
+
+
+class Shot(Base):
+    __tablename__ = "shots"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    storyboard_revision_id: Mapped[str] = mapped_column(ForeignKey("storyboard_revisions.id"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    start_ms: Mapped[int] = mapped_column(Integer, default=0)
+    end_ms: Mapped[int] = mapped_column(Integer, default=0)
+    target_duration_ms: Mapped[int] = mapped_column(Integer, default=0)
+    scene: Mapped[str] = mapped_column(Text, default="")
+    character: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    action: Mapped[str] = mapped_column(Text, default="")
+    camera: Mapped[str] = mapped_column(String(100), default="")
+    emotion: Mapped[str] = mapped_column(String(100), default="")
+    asset_refs: Mapped[list] = mapped_column(JSON, default=list)
+    transition: Mapped[str] = mapped_column(String(30), default="cut")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+
+    storyboard: Mapped[StoryboardRevision] = relationship(back_populates="shots")
+
+
+class PromptRevision(Base):
+    """镜头提示词版本：内部结构 + 最终服务请求 + 修改来源。"""
+
+    __tablename__ = "prompt_revisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id"), index=True)
+    internal: Mapped[dict] = mapped_column(JSON, default=dict)
+    final_request: Mapped[dict] = mapped_column(JSON, default=dict)
+    adapter_type: Mapped[str] = mapped_column(String(50), default="")
+    source: Mapped[str] = mapped_column(String(30), default="generated")  # generated | manual
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class ShotOutput(Base):
+    """镜头生成结果：候选版本 + 实际规格 + 输入指纹（stale 判定）。"""
+
+    __tablename__ = "shot_outputs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    shot_id: Mapped[str] = mapped_column(ForeignKey("shots.id"), index=True)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    external_task_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    provider_config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
+    video_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
+    actual_info: Mapped[dict] = mapped_column(JSON, default=dict)  # 时长/分辨率/大小
+    input_fingerprint: Mapped[str] = mapped_column(String(128), default="")
+    is_selected: Mapped[bool] = mapped_column(Boolean, default=False)
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|running|succeeded|failed
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CompositionRevision(Base):
+    """合成配置：所选镜头、时间轴、字幕样式与输出规格。"""
+
+    __tablename__ = "composition_revisions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    timeline: Mapped[list] = mapped_column(JSON, default=list)
+    # [{shot_output_id, start_ms, end_ms, volume?}]
+    subtitle_style: Mapped[dict] = mapped_column(JSON, default=dict)
+    output_spec: Mapped[dict] = mapped_column(JSON, default=dict)  # width/height/fps
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class Render(Base):
+    __tablename__ = "renders"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    composition_revision_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    video_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    specs: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class CheckReport(Base):
+    """检查报告：自动规则集或人工检查，区分阻塞/提醒。"""
+
+    __tablename__ = "check_reports"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    render_id: Mapped[str] = mapped_column(ForeignKey("renders.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))  # auto | manual
+    passed: Mapped[bool] = mapped_column(Boolean, default=False)
+    items: Mapped[list] = mapped_column(JSON, default=list)
+    # [{code, level: block|warn|info, message, time_ms?, threshold?}]
+    human_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class PlatformAccount(Base):
+    __tablename__ = "platform_accounts"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    platform: Mapped[str] = mapped_column(String(30), default="douyin")
+    name: Mapped[str] = mapped_column(String(200))
+    identity: Mapped[str] = mapped_column(String(500), default="")
+    auth_ref: Mapped[str] = mapped_column(String(500), default="")  # 凭据引用，不存密钥本身
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active | expired | disabled
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class PublishRun(Base):
+    __tablename__ = "publish_runs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(ForeignKey("platform_accounts.id"), index=True)
+    render_id: Mapped[str] = mapped_column(ForeignKey("renders.id"), index=True)
+    title: Mapped[str] = mapped_column(String(500), default="")
+    job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|running|succeeded|failed|unknown
+    platform_work_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    platform_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    output_summary: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
 class JobAttempt(Base):
     """一次执行尝试；租约过期重跑或手动重试都会产生新记录。"""
 

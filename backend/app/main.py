@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from .api import router as api_router
 from .config import Settings, get_settings
 from .db import Database
-from . import mock_handler  # noqa: F401  M0 模拟处理器注册；后续真实适配器在此扩展
+from . import handlers, mock_handler, render_handlers  # noqa: F401  注册全部任务处理器
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         logger.info("数据目录: %s", settings.data_dir)
+        with db.session() as session:
+            from .seeds import ensure_default_provider_configs
+
+            if ensure_default_provider_configs(session):
+                logger.info("已写入默认 mock 服务配置")
         yield
         db.engine.dispose()
 

@@ -1,12 +1,25 @@
 import type {
+  AnalysisRevision,
+  Asset,
+  Character,
+  CheckReport,
+  CompositionRevision,
   Health,
+  ImportRecord,
   Job,
   JobPage,
   JobStatus,
+  LyricsRevision,
+  PlatformAccount,
   Project,
+  ProjectInput,
   ProjectPage,
+  ProviderConfig,
+  PublishRun,
+  Render,
   Run,
   RunAccepted,
+  StoryboardRevision,
 } from './types'
 
 const BASE = '/api/v1'
@@ -49,6 +62,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
+async function upload<T>(path: string, file: File): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  const res = await fetch(`${BASE}${path}`, { method: 'POST', body: form })
+  if (!res.ok) {
+    throw new ApiError(res.status, 'upload_failed', `上传失败: ${res.statusText}`)
+  }
+  return (await res.json()) as T
+}
+
 function qs(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
@@ -75,4 +98,136 @@ export const api = {
     request<JobPage>(`/jobs${qs(params)}`),
   getJob: (jobId: string) => request<Job>(`/jobs/${jobId}`),
   cancelJob: (jobId: string) => request<Job>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+
+  // ---- M1 ----
+  listCharacters: () => request<Character[]>('/characters'),
+  createCharacter: (body: { name: string; description?: string; tags?: string[] }) =>
+    request<Character>('/characters', { method: 'POST', body: JSON.stringify(body) }),
+  getCharacter: (id: string) => request<Character>(`/characters/${id}`),
+  patchCharacter: (
+    id: string,
+    body: { revision: number; name?: string; description?: string; tags?: string[]; status?: string },
+  ) => request<Character>(`/characters/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  uploadCharacterImage: (id: string, file: File) =>
+    upload<{ id: string; asset_id: string }>(`/characters/${id}/images`, file),
+  generateCharacterImage: (id: string, prompt: string) =>
+    request<{ job_id: string }>(`/characters/${id}/images/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    }),
+  setPrimaryImage: (characterId: string, imageId: string) =>
+    request<{ ok: boolean }>(`/characters/${characterId}/images/${imageId}/primary`, { method: 'PATCH' }),
+
+  listAssets: (params: { kind?: string } = {}) =>
+    request<{ items: Asset[]; meta: { total: number } }>(`/assets${qs(params)}`),
+  uploadAsset: (file: File) => upload<Asset>('/assets', file),
+  deleteAsset: (id: string) => request<void>(`/assets/${id}`, { method: 'DELETE' }),
+  assetContentUrl: (id: string) => `${BASE}/assets/${id}/content`,
+
+  listImports: () => request<ImportRecord[]>('/imports'),
+  createImport: (url: string) =>
+    request<{ import_job_id: string }>('/imports', { method: 'POST', body: JSON.stringify({ url }) }),
+  retryImport: (id: string) =>
+    request<{ import_job_id: string }>(`/imports/${id}/retry`, { method: 'POST' }),
+
+  // ---- M2 ----
+  getProjectInput: (projectId: string) =>
+    request<ProjectInput | null>(`/projects/${projectId}/input`),
+  saveProjectInput: (
+    projectId: string,
+    body: {
+      character_id?: string | null
+      character_image_id?: string | null
+      main_audio_asset_id?: string | null
+      extra_asset_ids?: string[]
+      description?: string
+    },
+  ) => request<ProjectInput>(`/projects/${projectId}/input`, { method: 'PUT', body: JSON.stringify(body) }),
+
+  startAnalysis: (projectId: string) =>
+    request<{ job_id: string }>(`/projects/${projectId}/analysis`, { method: 'POST' }),
+  listAnalysis: (projectId: string) =>
+    request<AnalysisRevision[]>(`/projects/${projectId}/analysis-revisions`),
+  startLyrics: (projectId: string, body: { text?: string; word_level?: boolean }) =>
+    request<{ job_id: string }>(`/projects/${projectId}/lyrics`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listLyrics: (projectId: string) =>
+    request<LyricsRevision[]>(`/projects/${projectId}/lyrics-revisions`),
+  reviseLyrics: (projectId: string, revisionId: string, body: { text?: string; lines?: unknown[] }) =>
+    request<{ id: string }>(`/projects/${projectId}/lyrics-revisions/${revisionId}/revise`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  startStoryboard: (projectId: string) =>
+    request<{ job_id: string }>(`/projects/${projectId}/storyboard`, { method: 'POST' }),
+  listStoryboards: (projectId: string) =>
+    request<StoryboardRevision[]>(`/projects/${projectId}/storyboard-revisions`),
+  patchStoryboard: (revisionId: string, body: { revision: number; status?: string }) =>
+    request<{ id: string; status: string }>(`/storyboard-revisions/${revisionId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  patchShot: (
+    shotId: string,
+    body: { revision: number; scene?: string; action?: string; camera?: string; emotion?: string },
+  ) => request<unknown>(`/shots/${shotId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  generateShot: (shotId: string) =>
+    request<{ job_id: string }>(`/shots/${shotId}/generation-runs`, { method: 'POST' }),
+  selectShotOutput: (shotId: string, outputId: string) =>
+    request<{ ok: boolean }>(`/shots/${shotId}/outputs/${outputId}/select`, { method: 'POST' }),
+  createManualPrompt: (shotId: string, finalRequest: Record<string, unknown>) =>
+    request<{ id: string }>(`/shots/${shotId}/prompt-revisions`, {
+      method: 'POST',
+      body: JSON.stringify({ final_request: finalRequest }),
+    }),
+
+  // ---- M3 ----
+  getComposition: (projectId: string) =>
+    request<CompositionRevision | null>(`/projects/${projectId}/composition`),
+  saveComposition: (
+    projectId: string,
+    body: { timeline: unknown[]; subtitle_style: Record<string, unknown>; output_spec: Record<string, unknown> },
+  ) => request<CompositionRevision>(`/projects/${projectId}/composition-revisions`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  }),
+  createRender: (projectId: string, body: { composition_revision_id: string; preview?: boolean }) =>
+    request<{ render_id: string; job_id: string }>(`/projects/${projectId}/renders`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listRenders: (projectId: string) => request<Render[]>(`/projects/${projectId}/renders`),
+  startAutoCheck: (renderId: string) =>
+    request<{ job_id: string }>(`/renders/${renderId}/checks`, { method: 'POST' }),
+  listChecks: (renderId: string) => request<CheckReport[]>(`/renders/${renderId}/check-reports`),
+  saveManualCheck: (renderId: string, items: unknown[], humanConfirmed: boolean) =>
+    request<{ id: string }>(`/renders/${renderId}/checks/manual`, {
+      method: 'POST',
+      body: JSON.stringify({ items, human_confirmed: humanConfirmed }),
+    }),
+
+  // ---- M4 ----
+  listAccounts: () => request<PlatformAccount[]>('/accounts'),
+  createAccount: (body: { name: string; identity?: string; auth_ref?: string }) =>
+    request<PlatformAccount>('/accounts', { method: 'POST', body: JSON.stringify(body) }),
+  listPublishRuns: (params: { render_id?: string } = {}) =>
+    request<PublishRun[]>(`/publish-runs${qs(params)}`),
+  createPublishRun: (renderId: string, body: { account_id: string; title?: string }) =>
+    request<{ publish_id: string }>(`/renders/${renderId}/publish-runs`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // ---- 设置 ----
+  listProviders: () =>
+    request<{ items: ProviderConfig[]; available_adapters: Array<{ capability: string; adapter_type: string }> }>(
+      '/providers',
+    ),
+  setDefaultProvider: (id: string) =>
+    request<{ ok: boolean }>(`/providers/${id}/set-default`, { method: 'POST' }),
+  healthCheckProvider: (id: string) =>
+    request<{ ok: boolean; message: string }>(`/providers/${id}/health-check`),
 }

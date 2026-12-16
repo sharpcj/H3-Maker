@@ -14,7 +14,7 @@ import sys
 
 from .config import get_settings
 from .db import Database
-from . import mock_handler  # noqa: F401  触发 M0 模拟处理器注册；后续适配器在此扩展
+from . import handlers, mock_handler, render_handlers  # noqa: F401  注册全部任务处理器
 from .jobs_registry import registered_kinds
 from .scheduler import JobScheduler
 from .scheduler_lock import SchedulerLock

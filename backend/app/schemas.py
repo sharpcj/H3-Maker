@@ -106,3 +106,118 @@ class HealthOut(BaseModel):
     version: str
     db: str
     worker_kinds: list[str]
+
+
+class CharacterCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=8000)
+    tags: list[str] = Field(default_factory=list)
+
+
+class CharacterUpdate(BaseModel):
+    revision: int
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    description: str | None = None
+    tags: list[str] | None = None
+    status: Literal["active", "archived"] | None = None
+
+
+class ImageGenerate(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    provider_config_id: str | None = None
+
+
+class ImportCreate(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    kind: str = "douyin"
+
+
+class ProjectInputUpdate(BaseModel):
+    character_id: str | None = None
+    character_image_id: str | None = None
+    main_audio_asset_id: str | None = None
+    extra_asset_ids: list[str] | None = None
+    description: str | None = None
+
+
+class LyricsCreate(BaseModel):
+    text: str | None = Field(default=None, max_length=20000)
+    word_level: bool = False
+    provider_config_id: str | None = None
+
+
+class LyricsRevise(BaseModel):
+    text: str | None = None
+    lines: list[dict] | None = None
+    alignment_precision: Literal["sentence", "word", "none"] | None = None
+
+
+class ShotUpdate(BaseModel):
+    revision: int
+    seq: int | None = None
+    start_ms: int | None = None
+    end_ms: int | None = None
+    target_duration_ms: int | None = None
+    scene: str | None = None
+    character: str | None = None
+    action: str | None = None
+    camera: str | None = None
+    emotion: str | None = None
+    transition: str | None = None
+
+
+class StoryboardPatch(BaseModel):
+    revision: int
+    status: Literal["draft", "confirmed"] | None = None
+    note: str | None = None
+
+
+class PromptCreate(BaseModel):
+    final_request: dict[str, Any]
+
+
+class CompositionCreate(BaseModel):
+    timeline: list[dict]
+    subtitle_style: dict[str, Any] = Field(default_factory=dict)
+    output_spec: dict[str, Any] = Field(default_factory=dict)
+
+
+class RenderCreate(BaseModel):
+    composition_revision_id: str
+    preview: bool = False
+    preview_ms: int = Field(default=8000, ge=1000, le=60000)
+
+
+class ManualCheckCreate(BaseModel):
+    items: list[dict]
+    human_confirmed: bool = False
+
+
+class PublishCreate(BaseModel):
+    account_id: str
+    title: str = Field(default="", max_length=500)
+
+
+class AccountCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    platform: str = "douyin"
+    identity: str = Field(default="", max_length=500)
+    auth_ref: str = Field(default="", max_length=500)
+
+
+class AccountUpdate(BaseModel):
+    name: str | None = None
+    identity: str | None = None
+    auth_ref: str | None = None
+    status: Literal["active", "expired", "disabled"] | None = None
+
+
+class ProviderConfigCreate(BaseModel):
+    capability: Literal[
+        "image", "llm", "audio_analysis", "transcription",
+        "alignment", "video", "media_import", "publish",
+    ]
+    adapter_type: str = Field(min_length=1, max_length=50)
+    name: str = Field(min_length=1, max_length=200)
+    config: dict[str, Any] = Field(default_factory=dict)
+    is_default: bool = False
