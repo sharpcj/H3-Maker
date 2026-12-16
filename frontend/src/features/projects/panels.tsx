@@ -1,9 +1,35 @@
 import { useEffect, useState } from 'react'
+import { MusicIcon, SparklesIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
-import { errorMessage, useCharacters, useAssets, useWorkbench } from '@/api/hooks'
+
+import { errorMessage, useAssets, useCharacters, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
-import { Button, Card, Input } from '@/components/ui'
+import { EmptyState, FieldRow } from '@/components/common'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { formatDuration } from '@/lib/utils'
 import type { AnalysisRevision, LyricsRevision, ProjectInput } from '@/api/types'
+
+const NONE_VALUE = '__none__'
 
 interface PanelProps {
   projectId: string
@@ -55,64 +81,92 @@ export function InputsPanel({ projectId, onChanged }: PanelProps) {
   }
 
   return (
-    <Card title="项目输入">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">角色</label>
-          <select
-            value={characterId}
-            onChange={(event) => { setCharacterId(event.target.value); setImageId('') }}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
-          >
-            <option value="">未选择</option>
-            {(characters ?? []).map((c) => (
-              <option key={c.id} value={c.id}>{c.name}</option>
-            ))}
-          </select>
+    <Card>
+      <CardHeader>
+        <CardTitle>项目输入</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-5">
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="flex flex-col gap-1.5">
+            <Label>角色</Label>
+            <Select
+              value={characterId || NONE_VALUE}
+              onValueChange={(value) => {
+                setCharacterId(value === NONE_VALUE ? '' : value)
+                setImageId('')
+              }}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="未选择" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
+                {(characters ?? []).map((c) => (
+                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>参考图</Label>
+            <Select
+              value={imageId || NONE_VALUE}
+              onValueChange={(value) => setImageId(value === NONE_VALUE ? '' : value)}
+              disabled={!character}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder={character ? '未选择' : '先选择角色'} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
+                {(character?.images ?? []).map((img) => (
+                  <SelectItem key={img.id} value={img.id}>
+                    {img.source === 'generated' ? '生成图' : '上传图'}
+                    {img.is_primary ? '（主图）' : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>主音频</Label>
+            <Select
+              value={audioId || NONE_VALUE}
+              onValueChange={(value) => setAudioId(value === NONE_VALUE ? '' : value)}
+            >
+              <SelectTrigger>
+                <SelectValue placeholder="未选择" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
+                {(assets?.items ?? []).map((asset) => (
+                  <SelectItem key={asset.id} value={asset.id}>
+                    {asset.original_name}
+                    {asset.media_info?.duration_ms != null
+                      ? `（${formatDuration(asset.media_info.duration_ms)}）`
+                      : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>创作目标 / 期望效果</Label>
+            <Input
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              placeholder="风格、情绪、画面要求…"
+            />
+          </div>
         </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">参考图</label>
-          <select
-            value={imageId}
-            onChange={(event) => setImageId(event.target.value)}
-            disabled={!character}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
-          >
-            <option value="">未选择</option>
-            {(character?.images ?? []).map((img) => (
-              <option key={img.id} value={img.id}>
-                {img.source === 'generated' ? '生成图' : '上传图'}{img.is_primary ? '（主图）' : ''}
-              </option>
-            ))}
-          </select>
+
+        <div className="flex flex-wrap items-center gap-3 border-t pt-4">
+          <Button onClick={save}>保存输入（生成新版本）</Button>
+          {input && (
+            <span className="text-xs text-muted-foreground">当前版本 revision={input.revision}</span>
+          )}
         </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">主音频</label>
-          <select
-            value={audioId}
-            onChange={(event) => setAudioId(event.target.value)}
-            className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm"
-          >
-            <option value="">未选择</option>
-            {(assets?.items ?? []).map((asset) => (
-              <option key={asset.id} value={asset.id}>
-                {asset.original_name}
-                {asset.media_info?.duration_ms != null
-                  ? `（${(asset.media_info.duration_ms / 1000).toFixed(1)}s）`
-                  : ''}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-500">创作目标 / 期望效果</label>
-          <Input value={description} onChange={setDescription} placeholder="风格、情绪、画面要求…" />
-        </div>
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <Button onClick={save}>保存输入（生成新版本）</Button>
-        {input && <span className="text-xs text-slate-400">当前版本 revision={input.revision}</span>}
-      </div>
+      </CardContent>
     </Card>
   )
 }
@@ -146,11 +200,13 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
   }
 
   return (
-    <div className="space-y-4">
-      <Card title="歌曲分析">
-        <div className="flex items-center gap-2">
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader className="flex-row items-center justify-between">
+          <CardTitle>歌曲分析</CardTitle>
           <Button
-            variant="ghost"
+            variant="outline"
+            size="sm"
             onClick={async () => {
               try {
                 await api.startAnalysis(projectId)
@@ -160,60 +216,90 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
               }
             }}
           >
+            <SparklesIcon />
             运行歌曲分析
           </Button>
-          {analysis && (
-            <span className="text-sm text-slate-600">
-              时长 {((analysis.result.duration_ms ?? 0) / 1000).toFixed(1)}s ·
-              段落 {(analysis.result.sections ?? []).length} ·
-              节奏 {analysis.result.tempo_bpm ?? '—'} BPM
-            </span>
+        </CardHeader>
+        <CardContent>
+          {analysis ? (
+            <div className="flex flex-wrap gap-x-8 gap-y-2">
+              <FieldRow label="时长">{formatDuration(analysis.result.duration_ms)}</FieldRow>
+              <FieldRow label="段落">{(analysis.result.sections ?? []).length}</FieldRow>
+              <FieldRow label="节奏">{analysis.result.tempo_bpm ?? '—'} BPM</FieldRow>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">尚未运行分析。</p>
           )}
-        </div>
+        </CardContent>
       </Card>
 
-      <Card title="歌词识别 / 对齐">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <textarea
+      <Card>
+        <CardHeader>
+          <CardTitle>歌词识别 / 对齐</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          <Textarea
             value={manualText}
             onChange={(event) => setManualText(event.target.value)}
             placeholder="可选：粘贴歌词文本（留空则走语音识别）。纯音乐可跳过本步骤。"
-            className="h-20 flex-1 rounded-md border border-slate-300 p-2 text-sm"
+            className="min-h-24"
           />
-          <div className="flex flex-col gap-2">
-            <label className="flex items-center gap-1 text-xs text-slate-500">
-              <input type="checkbox" checked={wordLevel} onChange={(event) => setWordLevel(event.target.checked)} />
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
+              <Switch checked={wordLevel} onCheckedChange={setWordLevel} />
               尝试逐字时间
             </label>
-            <Button onClick={runRecognition}>识别 / 对齐</Button>
+            <Button onClick={runRecognition} className="ml-auto">
+              <MusicIcon />
+              识别 / 对齐
+            </Button>
           </div>
-        </div>
+        </CardContent>
       </Card>
 
       {latest && (
-        <Card title={`歌词版本（${latest.kind === 'manual' ? '人工' : '识别'} · 精度 ${latest.alignment_precision}）`}>
-          {latest.alignment_precision !== 'word' && (
-            <p className="mb-2 text-xs text-amber-600">
-              当前为句级时间信息，动态逐字字幕仅在具备逐字时间信息时启用。
-            </p>
-          )}
-          <ul className="divide-y divide-slate-100 text-sm">
-            {latest.lines.map((line, index) => (
-              <li key={index} className="flex items-center gap-3 py-1.5">
-                <span className="w-28 shrink-0 font-mono text-xs text-slate-400">
-                  {(line.start_ms / 1000).toFixed(1)}s → {(line.end_ms / 1000).toFixed(1)}s
-                </span>
-                <span className="flex-1">{line.text}</span>
-                <button className="text-xs text-blue-600 hover:underline" onClick={() => setEditing(latest)}>
-                  修订
-                </button>
-              </li>
-            ))}
-          </ul>
-          {workbench?.input?.main_audio_asset_id && (
-            <audio controls src={api.assetContentUrl(workbench.input.main_audio_asset_id)} className="mt-3 w-full" />
-          )}
+        <Card>
+          <CardHeader className="flex-row items-center justify-between">
+            <CardTitle>
+              歌词版本
+              <span className="ml-2 text-xs font-normal text-muted-foreground">
+                {latest.kind === 'manual' ? '人工' : '识别'} · 精度{' '}
+                {latest.alignment_precision === 'word' ? '逐字' : latest.alignment_precision === 'sentence' ? '句级' : '无'}
+              </span>
+            </CardTitle>
+            <Button variant="outline" size="sm" onClick={() => setEditing(latest)}>
+              修订
+            </Button>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {latest.alignment_precision !== 'word' && (
+              <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                当前为句级时间信息，动态逐字字幕仅在具备逐字时间信息时启用。
+              </p>
+            )}
+            <ul className="divide-y divide-slate-100 rounded-lg border">
+              {latest.lines.map((line, index) => (
+                <li key={index} className="flex items-center gap-3 px-3 py-2 text-sm">
+                  <span className="w-32 shrink-0 font-mono text-xs text-slate-400">
+                    {formatDuration(line.start_ms)} → {formatDuration(line.end_ms)}
+                  </span>
+                  <span className="min-w-0 flex-1">{line.text}</span>
+                </li>
+              ))}
+            </ul>
+            {workbench?.input?.main_audio_asset_id && (
+              <audio
+                controls
+                src={api.assetContentUrl(workbench.input.main_audio_asset_id)}
+                className="w-full"
+              />
+            )}
+          </CardContent>
         </Card>
+      )}
+
+      {!latest && (
+        <EmptyState title="尚无歌词" description="识别或粘贴歌词文本后，这里会显示逐句时间轴。" />
       )}
 
       {editing && (
@@ -255,19 +341,22 @@ function EditLyricsModal({
     }
   }
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
-      <div className="w-full max-w-xl rounded-lg bg-white p-4" onClick={(event) => event.stopPropagation()}>
-        <h3 className="mb-2 text-sm font-semibold">修订歌词（创建新版本，不覆盖识别结果）</h3>
-        <textarea
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>修订歌词</DialogTitle>
+          <DialogDescription>创建新版本，不覆盖识别结果。</DialogDescription>
+        </DialogHeader>
+        <Textarea
           value={text}
           onChange={(event) => setText(event.target.value)}
-          className="h-48 w-full rounded-md border border-slate-300 p-2 text-sm"
+          className="min-h-48"
         />
-        <div className="mt-2 flex justify-end gap-2">
+        <DialogFooter>
           <Button variant="ghost" onClick={onClose}>取消</Button>
           <Button onClick={save}>保存修订</Button>
-        </div>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

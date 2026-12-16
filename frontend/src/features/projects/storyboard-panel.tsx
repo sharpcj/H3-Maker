@@ -1,8 +1,14 @@
 import { useState } from 'react'
+import { CheckIcon, ClapperboardIcon, FilmIcon, SparklesIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
+
 import { errorMessage, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
-import { Button, Card, EmptyState, StatusBadge } from '@/components/ui'
+import { EmptyState, StatusBadge } from '@/components/common'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Separator } from '@/components/ui/separator'
+import { formatDuration } from '@/lib/utils'
 import type { Shot } from '@/api/types'
 
 interface PanelProps {
@@ -21,52 +27,75 @@ export function StoryboardPanel({ projectId, onChanged }: PanelProps) {
   }
 
   return (
-    <div className="space-y-4">
-      <Card title="分镜规划">
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            onClick={async () => {
-              try {
-                await api.startStoryboard(projectId)
-                invalidate()
-              } catch (storyboardError) {
-                alert(errorMessage(storyboardError))
-              }
-            }}
-          >
-            生成分镜草案
-          </Button>
-          {storyboard && (
-            <>
-              <StatusBadge status={storyboard.status === 'confirmed' ? 'succeeded' : 'queued'} />
-              <span className="text-sm text-slate-600">
-                {storyboard.status === 'confirmed' ? '已确认' : '草案'} · {storyboard.shots.length} 个镜头
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle>分镜规划</CardTitle>
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={async () => {
+                try {
+                  await api.startStoryboard(projectId)
+                  invalidate()
+                } catch (storyboardError) {
+                  alert(errorMessage(storyboardError))
+                }
+              }}
+            >
+              <SparklesIcon />
+              生成分镜草案
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          {storyboard ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <StatusBadge status={storyboard.status} />
+              <span className="text-sm text-muted-foreground">
+                {storyboard.shots.length} 个镜头
               </span>
               {storyboard.status === 'draft' && (
                 <Button
+                  size="sm"
                   onClick={async () => {
                     try {
-                      await api.patchStoryboard(storyboard.id, { revision: storyboard.revision, status: 'confirmed' })
+                      await api.patchStoryboard(storyboard.id, {
+                        revision: storyboard.revision,
+                        status: 'confirmed',
+                      })
                       invalidate()
                     } catch (patchError) {
                       alert(errorMessage(patchError))
                     }
                   }}
                 >
+                  <CheckIcon />
                   确认分镜
                 </Button>
               )}
-            </>
+              {storyboard.note && (
+                <span className="w-full text-xs text-muted-foreground">{storyboard.note}</span>
+              )}
+            </div>
+          ) : (
+            <EmptyState
+              icon={<ClapperboardIcon className="size-5" />}
+              title="尚未生成分镜"
+              description="完成歌曲与歌词后，可生成分镜草案供人工确认。"
+            />
           )}
-        </div>
-        {storyboard?.note && <p className="mt-2 text-xs text-slate-400">{storyboard.note}</p>}
+        </CardContent>
       </Card>
 
-      {storyboard && storyboard.shots.length === 0 && <EmptyState>草案为空</EmptyState>}
-
       {(storyboard?.shots ?? []).map((shot) => (
-        <ShotCard key={shot.id} shot={shot} confirmed={storyboard!.status === 'confirmed'} onChanged={invalidate} />
+        <ShotCard
+          key={shot.id}
+          shot={shot}
+          confirmed={storyboard!.status === 'confirmed'}
+          onChanged={invalidate}
+        />
       ))}
     </div>
   )
@@ -85,97 +114,131 @@ function ShotCard({
   const selected = shot.outputs.find((output) => output.is_selected) ?? null
 
   return (
-    <Card title={`镜头 ${shot.seq}（${(shot.start_ms / 1000).toFixed(1)}s → ${(shot.end_ms / 1000).toFixed(1)}s）`}>
-      <div className="grid gap-2 text-sm sm:grid-cols-2">
-        <p><span className="text-slate-400">场景：</span>{shot.scene}</p>
-        <p><span className="text-slate-400">角色：</span>{shot.character ?? '—'}</p>
-        <p><span className="text-slate-400">动作：</span>{shot.action}</p>
-        <p><span className="text-slate-400">运镜：</span>{shot.camera} · <span className="text-slate-400">情绪：</span>{shot.emotion}</p>
-        <p><span className="text-slate-400">衔接：</span>{shot.transition}</p>
-      </div>
-
-      {shot.prompt && (
-        <details className="mt-2 text-sm">
-          <summary className="cursor-pointer text-xs text-slate-500">
-            发送内容（{shot.prompt.source === 'manual' ? '人工修改' : '适配器生成'}）
-          </summary>
-          <pre className="mt-1 overflow-auto rounded bg-slate-50 p-2 text-xs">
-            {JSON.stringify(shot.prompt.final_request, null, 2)}
-          </pre>
-          <div className="mt-2 flex gap-2">
-            <input
-              value={promptText}
-              onChange={(event) => setPromptText(event.target.value)}
-              placeholder='人工修改请求 JSON，如 {"prompt": "...", "duration_ms": 4000}'
-              className="flex-1 rounded-md border border-slate-300 px-2 py-1 text-xs"
-            />
-            <Button
-              variant="ghost"
-              disabled={!promptText.trim()}
-              onClick={async () => {
-                try {
-                  await api.createManualPrompt(shot.id, JSON.parse(promptText))
-                  setPromptText('')
-                  onChanged()
-                } catch (promptError) {
-                  alert(errorMessage(promptError))
-                }
-              }}
-            >
-              保存修改
-            </Button>
-          </div>
-        </details>
-      )}
-
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button
-          disabled={!confirmed}
-          onClick={async () => {
-            try {
-              await api.generateShot(shot.id)
-              onChanged()
-            } catch (generateError) {
-              alert(errorMessage(generateError))
-            }
-          }}
-        >
-          生成镜头
-        </Button>
-        {!confirmed && <span className="text-xs text-slate-400">需先确认分镜</span>}
-        {selected && (
-          <span className="text-xs text-green-600">
-            已选版本：{selected.id.slice(0, 8)}…（{(Number(selected.actual_info.duration_ms ?? 0) / 1000).toFixed(1)}s）
+    <Card>
+      <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="flex items-center gap-2">
+          <span className="flex size-6 items-center justify-center rounded-md bg-indigo-50 text-xs font-bold text-indigo-600">
+            {shot.seq}
           </span>
-        )}
-      </div>
+          镜头 {shot.seq}
+          <span className="text-xs font-normal text-muted-foreground">
+            {formatDuration(shot.start_ms)} → {formatDuration(shot.end_ms)}
+          </span>
+        </CardTitle>
+        <div className="flex items-center gap-2">
+          {selected && (
+            <span className="text-xs text-emerald-600">
+              已选 {formatDuration(Number(selected.actual_info.duration_ms ?? 0))}
+            </span>
+          )}
+          <Button
+            size="sm"
+            disabled={!confirmed}
+            onClick={async () => {
+              try {
+                await api.generateShot(shot.id)
+                onChanged()
+              } catch (generateError) {
+                alert(errorMessage(generateError))
+              }
+            }}
+          >
+            <FilmIcon />
+            生成镜头
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {!confirmed && <p className="text-xs text-amber-600">需先确认分镜才能生成镜头。</p>}
 
-      {shot.outputs.length > 0 && (
-        <ul className="mt-2 divide-y divide-slate-100 text-xs">
-          {shot.outputs.map((output) => (
-            <li key={output.id} className="flex items-center justify-between py-1.5">
-              <span className="font-mono text-slate-500">{output.id.slice(0, 8)}…</span>
-              <StatusBadge status={output.status as never} />
-              {!output.is_selected && output.status === 'succeeded' && (
-                <button
-                  className="text-blue-600 hover:underline"
+        <dl className="grid gap-x-8 gap-y-1.5 text-sm md:grid-cols-2">
+          <div className="flex gap-2">
+            <dt className="shrink-0 text-muted-foreground">场景</dt>
+            <dd className="min-w-0">{shot.scene}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="shrink-0 text-muted-foreground">角色</dt>
+            <dd className="min-w-0">{shot.character ?? '—'}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="shrink-0 text-muted-foreground">动作</dt>
+            <dd className="min-w-0">{shot.action}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="shrink-0 text-muted-foreground">运镜 / 情绪</dt>
+            <dd className="min-w-0">{shot.camera} · {shot.emotion}</dd>
+          </div>
+          <div className="flex gap-2">
+            <dt className="shrink-0 text-muted-foreground">衔接</dt>
+            <dd className="min-w-0">{shot.transition}</dd>
+          </div>
+        </dl>
+
+        {shot.prompt && (
+          <>
+            <Separator />
+            <details className="text-sm">
+              <summary className="cursor-pointer text-xs text-muted-foreground">
+                发送内容（{shot.prompt.source === 'manual' ? '人工修改' : '适配器生成'}）
+              </summary>
+              <pre className="mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">
+                {JSON.stringify(shot.prompt.final_request, null, 2)}
+              </pre>
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={promptText}
+                  onChange={(event) => setPromptText(event.target.value)}
+                  placeholder='人工修改请求 JSON，如 {"prompt": "...", "duration_ms": 4000}'
+                  className="h-9 flex-1 rounded-md border border-input bg-white px-3 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/30"
+                />
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={!promptText.trim()}
                   onClick={async () => {
                     try {
-                      await api.selectShotOutput(shot.id, output.id)
+                      await api.createManualPrompt(shot.id, JSON.parse(promptText))
+                      setPromptText('')
                       onChanged()
-                    } catch (selectError) {
-                      alert(errorMessage(selectError))
+                    } catch (promptError) {
+                      alert(errorMessage(promptError))
                     }
                   }}
                 >
-                  选为合成版本
-                </button>
-              )}
-              {output.is_selected && <span className="text-green-600">合成中选用</span>}
-            </li>
-          ))}
-        </ul>
-      )}
+                  保存修改
+                </Button>
+              </div>
+            </details>
+          </>
+        )}
+
+        {shot.outputs.length > 0 && (
+          <ul className="divide-y divide-slate-100 rounded-lg border text-xs">
+            {shot.outputs.map((output) => (
+              <li key={output.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                <span className="font-mono text-slate-500">{output.id.slice(0, 8)}…</span>
+                <StatusBadge status={output.status} />
+                {!output.is_selected && output.status === 'succeeded' && (
+                  <button
+                    className="font-medium text-indigo-600 hover:underline"
+                    onClick={async () => {
+                      try {
+                        await api.selectShotOutput(shot.id, output.id)
+                        onChanged()
+                      } catch (selectError) {
+                        alert(errorMessage(selectError))
+                      }
+                    }}
+                  >
+                    选为合成版本
+                  </button>
+                )}
+                {output.is_selected && <span className="font-medium text-emerald-600">合成中选用</span>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
     </Card>
   )
 }

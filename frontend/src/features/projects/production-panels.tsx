@@ -1,9 +1,33 @@
 import { useState } from 'react'
+import {
+  BadgeCheckIcon,
+  CircleAlertIcon,
+  ClapperboardIcon,
+  PlayIcon,
+  ShieldCheckIcon,
+  UploadIcon,
+} from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
+
 import { errorMessage, useAccounts, usePublishRuns, useRendersChecks, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
-import { Button, Card, EmptyState, StatusBadge } from '@/components/ui'
+import { EmptyState, StatusBadge } from '@/components/common'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { formatDuration } from '@/lib/utils'
 import type { Render } from '@/api/types'
+
+const NONE_VALUE = '__none__'
 
 interface PanelProps {
   projectId: string
@@ -57,7 +81,10 @@ export function ComposePanel({ projectId, onChanged }: PanelProps) {
       })
       invalidate()
       if (thenRender) {
-        await api.createRender(projectId, { composition_revision_id: saved.id, preview: thenRender === 'preview' })
+        await api.createRender(projectId, {
+          composition_revision_id: saved.id,
+          preview: thenRender === 'preview',
+        })
         invalidate()
       }
     } catch (composeError) {
@@ -66,62 +93,115 @@ export function ComposePanel({ projectId, onChanged }: PanelProps) {
   }
 
   return (
-    <div className="space-y-4">
-      <Card title="合成配置">
-        <div className="grid gap-3 text-sm sm:grid-cols-3">
-          <label className="flex items-center gap-2">
-            <input type="checkbox" checked={subtitleEnabled} onChange={(event) => setSubtitleEnabled(event.target.checked)} />
-            启用字幕（按句显示）
-          </label>
-          <label className="flex items-center gap-2">
-            字体
-            <input value={font} onChange={(event) => setFont(event.target.value)} className="w-24 rounded border border-slate-300 px-2 py-1" />
-          </label>
-          <label className="flex items-center gap-2">
-            字号
-            <input type="number" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} className="w-20 rounded border border-slate-300 px-2 py-1" />
-          </label>
-          <label className="flex items-center gap-2">
-            颜色
-            <input value={color} onChange={(event) => setColor(event.target.value)} className="w-24 rounded border border-slate-300 px-2 py-1 font-mono text-xs" />
-          </label>
-          <label className="flex items-center gap-2">
-            宽
-            <input type="number" value={width} onChange={(event) => setWidth(Number(event.target.value))} className="w-20 rounded border border-slate-300 px-2 py-1" />
-          </label>
-          <label className="flex items-center gap-2">
-            高 <input type="number" value={height} onChange={(event) => setHeight(Number(event.target.value))} className="w-20 rounded border border-slate-300 px-2 py-1" />
-            FPS <input type="number" value={fps} onChange={(event) => setFps(Number(event.target.value))} className="w-16 rounded border border-slate-300 px-2 py-1" />
-          </label>
-        </div>
-        <div className="mt-3 flex gap-2">
-          <Button variant="ghost" onClick={() => saveComposition()}>保存配置</Button>
-          <Button onClick={() => saveComposition('preview')}>预览渲染（短片段）</Button>
-          <Button onClick={() => saveComposition('full')}>完整成片</Button>
-        </div>
-        {composition && (
-          <p className="mt-2 text-xs text-slate-400">
-            当前配置 revision={composition.revision} · 时间轴 {composition.timeline.length} 段
-          </p>
-        )}
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>合成配置</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-5">
+          <div className="grid gap-4 text-sm md:grid-cols-3">
+            <label className="flex cursor-pointer items-center gap-2.5 md:col-span-3">
+              <Switch checked={subtitleEnabled} onCheckedChange={setSubtitleEnabled} />
+              启用字幕（按句显示）
+            </label>
+            <div className="flex flex-col gap-1.5">
+              <Label>字体</Label>
+              <Input value={font} onChange={(event) => setFont(event.target.value)} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>字号</Label>
+              <Input
+                type="number"
+                value={fontSize}
+                onChange={(event) => setFontSize(Number(event.target.value))}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>颜色</Label>
+              <Input
+                value={color}
+                onChange={(event) => setColor(event.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>宽 × 高</Label>
+              <div className="flex items-center gap-2">
+                <Input
+                  type="number"
+                  value={width}
+                  onChange={(event) => setWidth(Number(event.target.value))}
+                />
+                <span className="text-muted-foreground">×</span>
+                <Input
+                  type="number"
+                  value={height}
+                  onChange={(event) => setHeight(Number(event.target.value))}
+                />
+              </div>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>FPS</Label>
+              <Input
+                type="number"
+                value={fps}
+                onChange={(event) => setFps(Number(event.target.value))}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 border-t pt-4">
+            <Button variant="outline" onClick={() => saveComposition()}>保存配置</Button>
+            <Button variant="secondary" onClick={() => saveComposition('preview')}>
+              <PlayIcon />
+              预览渲染
+            </Button>
+            <Button onClick={() => saveComposition('full')}>
+              <ClapperboardIcon />
+              完整成片
+            </Button>
+            {composition && (
+              <span className="ml-auto text-xs text-muted-foreground">
+                配置 revision={composition.revision} · 时间轴 {composition.timeline.length} 段
+              </span>
+            )}
+          </div>
+        </CardContent>
       </Card>
 
-      <Card title={`成片（${renders.length}）`}>
-        {renders.length === 0 && <EmptyState>暂无成片</EmptyState>}
-        <ul className="divide-y divide-slate-100 text-sm">
-          {renders.map((render) => (
-            <li key={render.id} className="py-2">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-xs text-slate-500">{render.id.slice(0, 8)}…</span>
-                <StatusBadge status={render.status as never} />
-              </div>
-              {render.error && <p className="mt-1 text-xs text-red-500">{render.error}</p>}
-              {render.status === 'succeeded' && render.video_asset_id && (
-                <video controls src={api.assetContentUrl(render.video_asset_id)} className="mt-2 w-full rounded" />
-              )}
-            </li>
-          ))}
-        </ul>
+      <Card>
+        <CardHeader>
+          <CardTitle>成片（{renders.length}）</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {renders.length === 0 ? (
+            <EmptyState title="暂无成片" description="配置合成参数后点击「完整成片」开始渲染。" />
+          ) : (
+            <ul className="flex flex-col gap-4">
+              {renders.map((render) => (
+                <li key={render.id} className="rounded-lg border p-4">
+                  <div className="mb-2 flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs text-slate-500">{render.id.slice(0, 8)}…</span>
+                    <StatusBadge status={render.status} />
+                    {render.duration_ms != null && (
+                      <span className="text-xs text-muted-foreground">
+                        {formatDuration(render.duration_ms)}
+                      </span>
+                    )}
+                  </div>
+                  {render.error && <p className="mb-2 text-xs text-red-500">{render.error}</p>}
+                  {render.status === 'succeeded' && render.video_asset_id && (
+                    <video
+                      controls
+                      src={api.assetContentUrl(render.video_asset_id)}
+                      className="w-full rounded-lg bg-black"
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
       </Card>
     </div>
   )
@@ -159,26 +239,33 @@ export function ChecksPanel({ projectId, onChanged }: PanelProps) {
   const confirmed = Boolean(latestManual?.human_confirmed)
 
   return (
-    <div className="space-y-4">
-      <Card title="自动检查">
-        {renders.length === 0 ? (
-          <EmptyState>尚无成功成片</EmptyState>
-        ) : (
-          <>
-            <select
-              value={activeRender?.id ?? ''}
-              onChange={(event) => setSelectedRender(renders.find((render) => render.id === event.target.value) ?? null)}
-              className="mb-2 rounded-md border border-slate-300 bg-white px-2 py-1 text-sm"
-            >
-              {renders.map((render) => (
-                <option key={render.id} value={render.id}>
-                  成片 {render.id.slice(0, 8)}…（{(render.duration_ms ?? 0) / 1000 | 0}s）
-                </option>
-              ))}
-            </select>
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle>自动检查</CardTitle>
+          {renders.length > 0 && (
             <div className="flex items-center gap-2">
+              <Select
+                value={activeRender?.id ?? NONE_VALUE}
+                onValueChange={(value) =>
+                  setSelectedRender(renders.find((render) => render.id === value) ?? null)
+                }
+              >
+                <SelectTrigger className="w-56">
+                  <SelectValue placeholder="选择成片" />
+                </SelectTrigger>
+                <SelectContent>
+                  {renders.map((render) => (
+                    <SelectItem key={render.id} value={render.id}>
+                      成片 {render.id.slice(0, 8)}…（{formatDuration(render.duration_ms)}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               <Button
-                variant="ghost"
+                variant="outline"
+                size="sm"
+                disabled={!activeRender}
                 onClick={async () => {
                   if (!activeRender) return
                   try {
@@ -189,71 +276,99 @@ export function ChecksPanel({ projectId, onChanged }: PanelProps) {
                   }
                 }}
               >
+                <ShieldCheckIcon />
                 运行自动检查
               </Button>
               {latestAuto && <StatusBadge status={latestAuto.passed ? 'succeeded' : 'failed'} />}
             </div>
-            {latestAuto && (
-              <ul className="mt-2 divide-y divide-slate-100 text-sm">
-                {latestAuto.items.map((item, index) => (
-                  <li key={index} className="flex items-center gap-2 py-1.5">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-xs ${
-                        item.level === 'block'
-                          ? 'bg-red-100 text-red-700'
-                          : item.level === 'warn'
-                            ? 'bg-amber-100 text-amber-700'
-                            : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {item.level}
-                    </span>
-                    <span className="text-slate-700">{item.message}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
+          )}
+        </CardHeader>
+        <CardContent>
+          {renders.length === 0 ? (
+            <EmptyState title="尚无成功成片" description="渲染成功后才能运行自动检查。" />
+          ) : latestAuto ? (
+            <ul className="flex flex-col gap-1.5">
+              {latestAuto.items.map((item, index) => (
+                <li
+                  key={index}
+                  className="flex items-center gap-2.5 rounded-lg bg-slate-50 px-3 py-2 text-sm"
+                >
+                  <span
+                    className={
+                      item.level === 'block'
+                        ? 'text-red-500'
+                        : item.level === 'warn'
+                          ? 'text-amber-500'
+                          : 'text-emerald-500'
+                    }
+                  >
+                    {item.level === 'block' ? (
+                      <CircleAlertIcon className="size-4" />
+                    ) : item.level === 'warn' ? (
+                      <CircleAlertIcon className="size-4" />
+                    ) : (
+                      <BadgeCheckIcon className="size-4" />
+                    )}
+                  </span>
+                  <span className="text-slate-700">{item.message}</span>
+                  <span className="ml-auto text-xs uppercase text-slate-400">{item.level}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">尚未运行自动检查。</p>
+          )}
+        </CardContent>
       </Card>
 
       {activeRender && (
-        <Card title="人工检查">
-          <ul className="divide-y divide-slate-100 text-sm">
-            {MANUAL_ITEMS.map((item) => (
-              <li key={item.code} className="flex items-center gap-2 py-1.5">
-                <input
-                  type="checkbox"
-                  checked={manualChecked[item.code] ?? false}
-                  onChange={(event) => setManualChecked((prev) => ({ ...prev, [item.code]: event.target.checked }))}
-                />
-                <span>{item.label}</span>
-              </li>
-            ))}
-          </ul>
-          <div className="mt-2 flex items-center gap-2">
-            <Button
-              onClick={async () => {
-                const items = MANUAL_ITEMS.filter((item) => manualChecked[item.code]).map((item) => ({
-                  code: item.code,
-                  level: 'info' as const,
-                  message: `${item.label}：已人工确认`,
-                }))
-                try {
-                  await api.saveManualCheck(activeRender.id, items, true)
-                  invalidate()
-                } catch (manualError) {
-                  alert(errorMessage(manualError))
-                }
-              }}
-            >
-              确认成片（人工检查通过）
-            </Button>
-            {confirmed && <span className="text-xs text-green-600">已确认，可进入发布</span>}
-          </div>
-          <p className="mt-2 text-xs text-slate-400">
-            自动检查不保证艺术质量与内容合规；发布前必须完成必要技术检查并由用户确认成片。
-          </p>
+        <Card>
+          <CardHeader>
+            <CardTitle>人工检查</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {MANUAL_ITEMS.map((item) => (
+                <li key={item.code}>
+                  <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm hover:bg-slate-50">
+                    <Switch
+                      checked={manualChecked[item.code] ?? false}
+                      onCheckedChange={(checked) =>
+                        setManualChecked((prev) => ({ ...prev, [item.code]: checked }))
+                      }
+                    />
+                    {item.label}
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <div className="flex flex-wrap items-center gap-3 border-t pt-4">
+              <Button
+                onClick={async () => {
+                  const items = MANUAL_ITEMS.filter((item) => manualChecked[item.code]).map(
+                    (item) => ({
+                      code: item.code,
+                      level: 'info' as const,
+                      message: `${item.label}：已人工确认`,
+                    }),
+                  )
+                  try {
+                    await api.saveManualCheck(activeRender.id, items, true)
+                    invalidate()
+                  } catch (manualError) {
+                    alert(errorMessage(manualError))
+                  }
+                }}
+              >
+                <BadgeCheckIcon />
+                确认成片（人工检查通过）
+              </Button>
+              {confirmed && <span className="text-sm text-emerald-600">已确认，可进入发布</span>}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              自动检查不保证艺术质量与内容合规；发布前必须完成必要技术检查并由用户确认成片。
+            </p>
+          </CardContent>
         </Card>
       )}
     </div>
@@ -281,75 +396,105 @@ export function PublishPanel({ projectId, onChanged }: PanelProps) {
   }
 
   return (
-    <div className="space-y-4">
-      <Card title="发布">
-        <div className="grid gap-3 text-sm sm:grid-cols-3">
-          <div>
-            <label className="mb-1 block text-xs text-slate-500">成片</label>
-            <select value={activeRender} onChange={(event) => setRenderId(event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5">
-              {renders.map((render) => (
-                <option key={render.id} value={render.id}>成片 {render.id.slice(0, 8)}…</option>
-              ))}
-            </select>
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>发布</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4">
+          <div className="grid gap-4 text-sm md:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <Label>成片</Label>
+              <Select value={activeRender || NONE_VALUE} onValueChange={setRenderId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="选择成片" />
+                </SelectTrigger>
+                <SelectContent>
+                  {renders.map((render) => (
+                    <SelectItem key={render.id} value={render.id}>
+                      成片 {render.id.slice(0, 8)}…（{formatDuration(render.duration_ms)}）
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>目标账号</Label>
+              <Select value={accountId || NONE_VALUE} onValueChange={setAccountId}>
+                <SelectTrigger>
+                  <SelectValue placeholder="选择账号" />
+                </SelectTrigger>
+                <SelectContent>
+                  {(accounts ?? []).map((account) => (
+                    <SelectItem key={account.id} value={account.id}>
+                      {account.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>标题</Label>
+              <Input value={title} onChange={(event) => setTitle(event.target.value)} />
+            </div>
           </div>
-          <div>
-            <label className="mb-1 block text-xs text-slate-500">目标账号</label>
-            <select value={accountId} onChange={(event) => setAccountId(event.target.value)} className="w-full rounded-md border border-slate-300 bg-white px-2 py-1.5">
-              <option value="">选择账号</option>
-              {(accounts ?? []).map((account) => (
-                <option key={account.id} value={account.id}>{account.name}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs text-slate-500">标题</label>
-            <input value={title} onChange={(event) => setTitle(event.target.value)} className="w-full rounded-md border border-slate-300 px-2 py-1.5" />
-          </div>
-        </div>
-        <div className="mt-3">
-          <Button
-            disabled={!activeRender || !accountId}
-            onClick={async () => {
+          <div className="flex flex-wrap items-center gap-3 border-t pt-4">
+            <Button disabled={!activeRender || !accountId} onClick={async () => {
               try {
                 await api.createPublishRun(activeRender, { account_id: accountId, title })
                 invalidate()
               } catch (publishError) {
                 alert(errorMessage(publishError))
               }
-            }}
-          >
-            发起发布
-          </Button>
-          <p className="mt-2 text-xs text-slate-400">
-            需先通过自动检查并人工确认成片；相同成片与账号重复提交会被拦截。发布由用户手动发起。
-          </p>
-        </div>
+            }}>
+              <UploadIcon />
+              发起发布
+            </Button>
+            <p className="text-xs text-muted-foreground">
+              需先通过自动检查并人工确认成片；相同成片与账号重复提交会被拦截。发布由用户手动发起。
+            </p>
+          </div>
+        </CardContent>
       </Card>
 
-      <Card title="发布记录">
-        {!activeRender && <EmptyState>暂无成片</EmptyState>}
-        {activeRender && (publishRuns ?? []).length === 0 && <EmptyState>暂无发布记录</EmptyState>}
-        {activeRender && (
-          <ul className="divide-y divide-slate-100 text-sm">
-            {(publishRuns ?? []).map((run) => (
-              <li key={run.id} className="py-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate">{run.title || run.id.slice(0, 8)}</span>
-                  <StatusBadge status={run.status as never} />
-                </div>
-                {run.platform_url && (
-                  <a href={run.platform_url} className="text-xs text-blue-600 hover:underline">
-                    {run.platform_url}
-                  </a>
-                )}
-                {run.platform_work_id && (
-                  <span className="ml-2 text-xs text-slate-400">作品标识：{run.platform_work_id}</span>
-                )}
-                {run.error && <p className="mt-1 text-xs text-red-500">{run.error}</p>}
-              </li>
-            ))}
-          </ul>
-        )}
+      <Card>
+        <CardHeader>
+          <CardTitle>发布记录</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {!activeRender ? (
+            <EmptyState title="暂无成片" />
+          ) : (publishRuns ?? []).length === 0 ? (
+            <EmptyState title="暂无发布记录" />
+          ) : (
+            <ul className="divide-y divide-slate-100 rounded-lg border text-sm">
+              {(publishRuns ?? []).map((run) => (
+                <li key={run.id} className="flex flex-col gap-1 px-4 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium">
+                      {run.title || `发布 ${run.id.slice(0, 8)}`}
+                    </span>
+                    <StatusBadge status={run.status} />
+                  </div>
+                  {run.platform_url && (
+                    <a
+                      href={run.platform_url}
+                      className="truncate text-xs text-indigo-600 hover:underline"
+                    >
+                      {run.platform_url}
+                    </a>
+                  )}
+                  {run.platform_work_id && (
+                    <span className="text-xs text-muted-foreground">
+                      作品标识：{run.platform_work_id}
+                    </span>
+                  )}
+                  {run.error && <p className="text-xs text-red-500">{run.error}</p>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
       </Card>
     </div>
   )
