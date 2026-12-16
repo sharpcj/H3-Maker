@@ -99,7 +99,7 @@ export function ProjectsPage() {
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
 
       {isLoading && (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(16rem,1fr))]">
           {Array.from({ length: 3 }).map((_, index) => (
             <Skeleton key={index} className="h-36 rounded-xl" />
           ))}
@@ -115,7 +115,7 @@ export function ProjectsPage() {
       )}
 
       {data && data.items.length > 0 && (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(16rem,1fr))]">
           {data.items.map((project) => (
             <Link
               key={project.id}

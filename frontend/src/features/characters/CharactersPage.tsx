@@ -100,9 +100,9 @@ export function CharactersPage() {
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
 
       {isLoading && (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 3 }).map((_, index) => (
-            <Skeleton key={index} className="h-44 rounded-xl" />
+        <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]">
+          {Array.from({ length: 5 }).map((_, index) => (
+            <Skeleton key={index} className="h-56 rounded-xl" />
           ))}
         </div>
       )}
@@ -116,7 +116,7 @@ export function CharactersPage() {
       )}
 
       {data && data.length > 0 && (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]">
           {data.map((character) => {
             const primary =
               character.images.find((img) => img.is_primary) ?? character.images[0]
@@ -126,7 +126,7 @@ export function CharactersPage() {
                 to={`/characters/${character.id}`}
                 className="group flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md"
               >
-                <div className="relative aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                <div className="relative aspect-square w-full overflow-hidden bg-slate-100">
                   {primary ? (
                     <img
                       src={api.assetContentUrl(primary.asset_id)}
@@ -135,27 +135,29 @@ export function CharactersPage() {
                     />
                   ) : (
                     <div className="flex h-full flex-col items-center justify-center gap-1 text-slate-300">
-                      <ImagePlusIcon className="size-8" />
-                      <span className="text-xs">暂无参考图</span>
+                      <ImagePlusIcon className="size-6" />
+                      <span className="text-[11px]">暂无参考图</span>
                     </div>
                   )}
                   {character.status === 'archived' && (
-                    <span className="absolute right-2 top-2">
+                    <span className="absolute right-1.5 top-1.5">
                       <Badge variant="secondary">已归档</Badge>
                     </span>
                   )}
                 </div>
-                <div className="flex flex-col gap-1 p-4">
-                  <h2 className="truncate text-base font-semibold group-hover:text-indigo-700">
+                <div className="flex flex-col gap-0.5 p-3">
+                  <h2 className="truncate text-sm font-semibold group-hover:text-indigo-700">
                     {character.name}
                   </h2>
-                  <p className="line-clamp-2 min-h-10 text-sm text-muted-foreground">
+                  <p className="line-clamp-1 text-xs text-muted-foreground">
                     {character.description || '无描述'}
                   </p>
-                  <div className="mt-1 flex items-center gap-2 text-xs text-slate-400">
-                    <span>{character.images.length} 张参考图</span>
-                    {character.tags.map((tag) => (
-                      <Badge key={tag} variant="outline">{tag}</Badge>
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+                    <span>{character.images.length} 张图</span>
+                    {character.tags.slice(0, 2).map((tag) => (
+                      <Badge key={tag} variant="outline" className="px-1.5 py-0">
+                        {tag}
+                      </Badge>
                     ))}
                   </div>
                 </div>

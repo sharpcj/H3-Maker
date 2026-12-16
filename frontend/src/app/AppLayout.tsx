@@ -31,7 +31,7 @@ const NAV_SECTIONS = [
 
 function navItemClass({ isActive }: { isActive: boolean }) {
   return cn(
-    'flex items-center gap-3 rounded-lg px-3.5 py-2.5 text-[15px] font-medium transition-colors',
+    'flex items-center gap-3 rounded-lg px-4 py-3 text-[17px] font-medium transition-colors',
     isActive
       ? 'bg-indigo-50 text-indigo-700'
       : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900',
@@ -39,7 +39,7 @@ function navItemClass({ isActive }: { isActive: boolean }) {
 }
 
 function NavIcon({ icon: Icon, isActive }: { icon: typeof FolderKanbanIcon; isActive: boolean }) {
-  return <Icon className={cn('size-[18px] shrink-0', isActive ? 'text-indigo-600' : 'text-slate-400')} />
+  return <Icon className={cn('size-[22px] shrink-0', isActive ? 'text-indigo-600' : 'text-slate-400')} />
 }
 
 function HealthIndicator() {
@@ -64,12 +64,12 @@ function HealthIndicator() {
 function Logo() {
   return (
     <div className="flex items-center gap-2.5">
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
         <ClapperboardIcon className="size-5" />
       </span>
       <span className="min-w-0">
-        <span className="block truncate text-[15px] font-bold leading-tight">H3 Maker</span>
-        <span className="block truncate text-[11px] text-slate-400">AI 视频创作工坊</span>
+        <span className="block truncate text-base font-bold leading-tight">H3 Maker</span>
+        <span className="block truncate text-xs text-slate-400">AI 视频创作工坊</span>
       </span>
     </div>
   )
@@ -79,12 +79,12 @@ export function AppLayout() {
   return (
     <div className="flex min-h-screen bg-background">
       {/* 桌面端：左侧固定导航 */}
-      <aside className="sticky top-0 hidden h-screen w-56 shrink-0 flex-col gap-6 border-r bg-white px-4 py-5 md:flex lg:w-64 xl:w-64">
+      <aside className="sticky top-0 hidden h-screen w-60 shrink-0 flex-col gap-6 border-r bg-white px-4 py-5 md:flex lg:w-68 xl:w-68">
         <Logo />
-        <nav className="flex flex-1 flex-col gap-5">
+        <nav className="flex flex-1 flex-col gap-6">
           {NAV_SECTIONS.map((section) => (
             <div key={section.label}>
-              <p className="mb-1.5 px-3.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <p className="mb-2 px-4 text-xs font-semibold uppercase tracking-wider text-slate-400">
                 {section.label}
               </p>
               <div className="flex flex-col gap-0.5">
