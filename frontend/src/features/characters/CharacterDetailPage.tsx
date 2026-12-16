@@ -1,6 +1,17 @@
 import { useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeftIcon, SparklesIcon, UploadIcon } from 'lucide-react'
+import {
+  ArrowLeftIcon,
+  FolderIcon,
+  FolderInputIcon,
+  FolderPlusIcon,
+  ImagePlusIcon,
+  PencilIcon,
+  SparklesIcon,
+  StarIcon,
+  Trash2Icon,
+  UploadIcon,
+} from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
 import { errorMessage, useCharacter, useGenerateCharacterImage } from '@/api/hooks'
@@ -8,8 +19,28 @@ import { api } from '@/api/client'
 import { Badge } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { cn } from '@/lib/utils'
+import type { Character, CharacterImage } from '@/api/types'
+
+const NONE_VALUE = '__none__'
 
 export function CharacterDetailPage() {
   const { characterId } = useParams<{ characterId: string }>()
@@ -17,7 +48,12 @@ export function CharacterDetailPage() {
   const { data: character, error } = useCharacter(characterId)
   const generateImage = useGenerateCharacterImage(characterId!)
   const [prompt, setPrompt] = useState('')
+  const [targetGroup, setTargetGroup] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
+  const [groupDialog, setGroupDialog] = useState<
+    null | { mode: 'create' } | { mode: 'rename'; id: string; name: string }
+  >(null)
+  const [moveTarget, setMoveTarget] = useState<CharacterImage | null>(null)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['character', characterId] })
@@ -27,17 +63,29 @@ export function CharacterDetailPage() {
   if (error) return <p className="text-sm text-red-600">{errorMessage(error)}</p>
   if (!character) return <Skeleton className="h-64 rounded-xl" />
 
+  const ungrouped = character.images.filter((img) => !img.group_id)
+  const groupImages = (groupId: string) =>
+    character.images.filter((img) => img.group_id === groupId)
+
   const handleUpload = async (file: File) => {
     try {
-      await api.uploadCharacterImage(character.id, file)
+      await api.uploadCharacterImage(character.id, file, targetGroup || undefined)
       invalidate()
     } catch (uploadError) {
       alert(errorMessage(uploadError))
     }
   }
 
+  const handleGenerate = () => {
+    if (!prompt.trim()) return
+    generateImage.mutate(
+      { prompt: prompt.trim(), groupId: targetGroup || undefined },
+      { onSuccess: () => setPrompt('') },
+    )
+  }
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-5">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
         <Link to="/characters" className="hover:text-indigo-600 hover:underline">角色资产</Link>
         <span>/</span>
@@ -45,30 +93,39 @@ export function CharacterDetailPage() {
       </div>
 
       <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center gap-2 text-base">
             {character.name}
             {character.status === 'archived' && <Badge variant="secondary">已归档</Badge>}
           </CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          <p className="text-sm text-slate-600">{character.description || '无描述'}</p>
+        <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-slate-600">
+          <span className="min-w-0 flex-1">{character.description || '无描述'}</span>
           {character.tags.length > 0 && (
-            <div className="flex gap-1.5">
+            <span className="flex gap-1.5">
               {character.tags.map((tag) => (
                 <Badge key={tag} variant="outline">{tag}</Badge>
               ))}
-            </div>
+            </span>
           )}
         </CardContent>
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle>参考图（{character.images.length}）</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
+          <CardTitle className="text-base">参考图（{character.images.length}）</CardTitle>
           <div className="flex flex-wrap items-center gap-2">
+            <Select value={targetGroup || NONE_VALUE} onValueChange={(value) => setTargetGroup(value === NONE_VALUE ? '' : value)}>
+              <SelectTrigger className="h-9 w-36">
+                <SelectValue placeholder="上传到分组" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE_VALUE}>未分组</SelectItem>
+                {character.groups.map((group) => (
+                  <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <input
               ref={fileRef}
               type="file"
@@ -80,79 +137,80 @@ export function CharacterDetailPage() {
                 event.target.value = ''
               }}
             />
-            <Button variant="outline" onClick={() => fileRef.current?.click()}>
+            <Button size="sm" variant="outline" onClick={() => fileRef.current?.click()}>
               <UploadIcon />
-              上传参考图
+              上传
             </Button>
-            <div className="flex min-w-64 flex-1 items-center gap-2">
+            <div className="flex items-center gap-2">
               <Input
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
                 placeholder="描述要生成的角色图…"
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && prompt.trim()) {
-                    generateImage.mutate(prompt.trim(), { onSuccess: () => setPrompt('') })
-                  }
-                }}
+                className="h-9 w-56"
+                onKeyDown={(event) => event.key === 'Enter' && handleGenerate()}
               />
-              <Button
-                disabled={!prompt.trim() || generateImage.isPending}
-                onClick={() => generateImage.mutate(prompt.trim(), { onSuccess: () => setPrompt('') })}
-              >
+              <Button size="sm" disabled={!prompt.trim() || generateImage.isPending} onClick={handleGenerate}>
                 <SparklesIcon />
-                生成图片
+                生成
               </Button>
             </div>
+            <Button size="sm" variant="outline" onClick={() => setGroupDialog({ mode: 'create' })}>
+              <FolderPlusIcon />
+              新建分组
+            </Button>
           </div>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-6">
           {generateImage.isError && (
             <p className="text-sm text-red-600">{errorMessage(generateImage.error)}</p>
           )}
-          <p className="text-xs text-muted-foreground">
-            生成由后台 Worker 异步执行，稍后刷新即可看到新参考图。
+          <p className="-mt-2 text-xs text-muted-foreground">
+            生成由后台 Worker 异步执行，稍后刷新即可看到新参考图；上传与生成均可直接落入所选分组。
           </p>
 
-          {character.images.length === 0 ? (
+          {character.images.length === 0 && (
             <p className="rounded-xl border border-dashed px-6 py-10 text-center text-sm text-muted-foreground">
               还没有参考图：上传一张，或让 AI 生成一张。
             </p>
-          ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
-              {character.images.map((image) => (
-                <div
-                  key={image.id}
-                  className="group relative overflow-hidden rounded-xl border bg-slate-50"
-                >
-                  <img
-                    src={api.assetContentUrl(image.asset_id)}
-                    alt="参考图"
-                    className="aspect-square w-full object-cover"
-                  />
-                  <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/60 to-transparent px-2.5 pb-2 pt-6 text-xs text-white opacity-0 transition-opacity group-hover:opacity-100">
-                    <span>
-                      {image.source === 'generated' ? '生成' : '上传'}
-                      {image.is_primary && <span className="ml-1 text-amber-300">主图</span>}
-                    </span>
-                    {!image.is_primary && (
-                      <button
-                        className="font-medium underline-offset-2 hover:underline"
-                        onClick={async () => {
-                          await api.setPrimaryImage(character.id, image.id)
-                          invalidate()
-                        }}
-                      >
-                        设为主图
-                      </button>
-                    )}
-                  </div>
-                  {image.is_primary && (
-                    <span className="absolute left-2 top-2">
-                      <Badge className="bg-amber-400 text-amber-950">主图</Badge>
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
           )}
+
+          {character.images.length > 0 && (
+            <ImageSection
+              title="未分组"
+              count={ungrouped.length}
+              images={ungrouped}
+              onPrimary={(image) => run(() => api.setPrimaryImage(character.id, image.id))}
+              onMove={setMoveTarget}
+              onDelete={(image) =>
+                run(async () => {
+                  await api.deleteCharacterImage(character.id, image.id)
+                })
+              }
+            />
+          )}
+
+          {character.groups.map((group) => (
+            <ImageSection
+              key={group.id}
+              title={group.name}
+              count={groupImages(group.id).length}
+              images={groupImages(group.id)}
+              onPrimary={(image) => run(() => api.setPrimaryImage(character.id, image.id))}
+              onMove={setMoveTarget}
+              onDelete={(image) =>
+                run(async () => {
+                  await api.deleteCharacterImage(character.id, image.id)
+                })
+              }
+              onRename={() => setGroupDialog({ mode: 'rename', id: group.id, name: group.name })}
+              onDeleteGroup={() => {
+                if (!confirm(`删除分组「${group.name}」？组内图片会移到未分组，不会被删除。`)) return
+                run(async () => {
+                  await api.deleteCharacterGroup(character.id, group.id)
+                })
+              }}
+            />
+          ))}
 
           <div className="border-t pt-3">
             <Link
@@ -165,6 +223,306 @@ export function CharacterDetailPage() {
           </div>
         </CardContent>
       </Card>
+
+      {groupDialog && (
+        <GroupNameDialog
+          character={character}
+          mode={groupDialog.mode}
+          initialName={groupDialog.mode === 'rename' ? groupDialog.name : ''}
+          existingId={groupDialog.mode === 'rename' ? groupDialog.id : undefined}
+          onClose={() => setGroupDialog(null)}
+          onDone={invalidate}
+        />
+      )}
+
+      {moveTarget && (
+        <MoveImageDialog
+          character={character}
+          image={moveTarget}
+          onClose={() => setMoveTarget(null)}
+          onDone={invalidate}
+        />
+      )}
     </div>
+  )
+
+  async function run(action: () => Promise<unknown>) {
+    try {
+      await action()
+      invalidate()
+    } catch (actionError) {
+      alert(errorMessage(actionError))
+    }
+  }
+}
+
+// ---------- 分组区块 ----------
+
+function ImageSection({
+  title,
+  count,
+  images,
+  onPrimary,
+  onMove,
+  onDelete,
+  onRename,
+  onDeleteGroup,
+}: {
+  title: string
+  count: number
+  images: CharacterImage[]
+  onPrimary: (image: CharacterImage) => void
+  onMove: (image: CharacterImage) => void
+  onDelete: (image: CharacterImage) => void
+  onRename?: () => void
+  onDeleteGroup?: () => void
+}) {
+  return (
+    <section className="flex flex-col gap-2.5">
+      <div className="flex items-center gap-2">
+        <FolderIcon className="size-4 text-slate-400" />
+        <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
+        <span className="text-xs text-muted-foreground">{count} 张</span>
+        {onRename && (
+          <Button variant="ghost" size="sm" className="h-7 px-2 text-slate-500" onClick={onRename}>
+            <PencilIcon />
+            重命名
+          </Button>
+        )}
+        {onDeleteGroup && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-slate-500 hover:bg-red-50 hover:text-red-600"
+            onClick={onDeleteGroup}
+          >
+            <Trash2Icon />
+            删除分组
+          </Button>
+        )}
+      </div>
+      {count === 0 ? (
+        <p className="rounded-lg border border-dashed px-4 py-6 text-center text-xs text-muted-foreground">
+          暂无图片
+        </p>
+      ) : (
+        <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fill,minmax(8.5rem,1fr))]">
+          {images.map((image) => (
+            <ImageCard
+              key={image.id}
+              image={image}
+              onPrimary={() => onPrimary(image)}
+              onMove={() => onMove(image)}
+              onDelete={() => onDelete(image)}
+            />
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function ImageCard({
+  image,
+  onPrimary,
+  onMove,
+  onDelete,
+}: {
+  image: CharacterImage
+  onPrimary: () => void
+  onMove: () => void
+  onDelete: () => void
+}) {
+  return (
+    <div className="group relative overflow-hidden rounded-lg border bg-slate-50">
+      <img
+        src={api.assetContentUrl(image.asset_id)}
+        alt="参考图"
+        loading="lazy"
+        className="aspect-square w-full object-cover"
+      />
+      {image.is_primary && (
+        <span className="absolute left-1.5 top-1.5">
+          <Badge className="bg-amber-400 px-1.5 py-0 text-[10px] text-amber-950">主图</Badge>
+        </span>
+      )}
+      <span className="absolute right-1.5 top-1.5 rounded bg-black/45 px-1.5 py-0.5 text-[10px] text-white">
+        {image.source === 'generated' ? '生成' : '上传'}
+      </span>
+      <div className="absolute inset-x-0 bottom-0 flex justify-center gap-1 bg-gradient-to-t from-black/70 to-transparent px-1.5 pb-1.5 pt-5 opacity-0 transition-opacity group-hover:opacity-100">
+        {!image.is_primary && (
+          <OverlayButton title="设为主图" onClick={onPrimary}>
+            <StarIcon className="size-3.5" />
+          </OverlayButton>
+        )}
+        <OverlayButton title="移动分组" onClick={onMove}>
+          <FolderInputIcon className="size-3.5" />
+        </OverlayButton>
+        <OverlayButton title="删除" onClick={onDelete} danger>
+          <Trash2Icon className="size-3.5" />
+        </OverlayButton>
+      </div>
+    </div>
+  )
+}
+
+function OverlayButton({
+  title,
+  onClick,
+  danger,
+  children,
+}: {
+  title: string
+  onClick: () => void
+  danger?: boolean
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      title={title}
+      onClick={onClick}
+      className={cn(
+        'flex size-7 items-center justify-center rounded-md bg-white/90 text-slate-600 shadow-sm transition-colors hover:bg-white',
+        danger && 'hover:bg-red-50 hover:text-red-600',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+// ---------- 对话框 ----------
+
+function GroupNameDialog({
+  character,
+  mode,
+  initialName,
+  existingId,
+  onClose,
+  onDone,
+}: {
+  character: Character
+  mode: 'create' | 'rename'
+  initialName: string
+  existingId?: string
+  onClose: () => void
+  onDone: () => void
+}) {
+  const [name, setName] = useState(initialName)
+  const save = async () => {
+    if (!name.trim()) return
+    try {
+      if (mode === 'create') {
+        await api.createCharacterGroup(character.id, name.trim())
+      } else if (existingId) {
+        await api.renameCharacterGroup(character.id, existingId, name.trim())
+      }
+      onDone()
+      onClose()
+    } catch (saveError) {
+      alert(errorMessage(saveError))
+    }
+  }
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>{mode === 'create' ? '新建分组' : '重命名分组'}</DialogTitle>
+          <DialogDescription>
+            用于区分同一角色的不同用途参考图，例如「舞台照」「生活照」。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="group-name">分组名称</Label>
+          <Input
+            id="group-name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="例如：舞台照"
+            autoFocus
+            onKeyDown={(event) => event.key === 'Enter' && save()}
+          />
+        </div>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button disabled={!name.trim()} onClick={save}>保存</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function MoveImageDialog({
+  character,
+  image,
+  onClose,
+  onDone,
+}: {
+  character: Character
+  image: CharacterImage
+  onClose: () => void
+  onDone: () => void
+}) {
+  const [target, setTarget] = useState<string | null>(image.group_id)
+
+  const move = async () => {
+    try {
+      await api.updateCharacterImage(character.id, image.id, target)
+      onDone()
+      onClose()
+    } catch (moveError) {
+      alert(errorMessage(moveError))
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>移动参考图到分组</DialogTitle>
+          <DialogDescription>选择目标分组；「未分组」表示不属于任何分组。</DialogDescription>
+        </DialogHeader>
+        <ul className="flex flex-col gap-1.5">
+          <li>
+            <button
+              onClick={() => setTarget(null)}
+              className={cn(
+                'flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-sm transition-colors hover:bg-slate-50',
+                target === null && image.group_id === null
+                  ? 'border-indigo-400 bg-indigo-50'
+                  : target === null
+                    ? 'border-indigo-300'
+                    : 'border-transparent bg-slate-50',
+              )}
+            >
+              <ImagePlusIcon className="size-4 text-slate-400" />
+              未分组
+              {image.group_id === null && <span className="ml-auto text-xs text-muted-foreground">当前</span>}
+            </button>
+          </li>
+          {character.groups.map((group) => (
+            <li key={group.id}>
+              <button
+                onClick={() => setTarget(group.id)}
+                className={cn(
+                  'flex w-full items-center gap-2 rounded-lg border px-3 py-2.5 text-sm transition-colors hover:bg-slate-50',
+                  target === group.id ? 'border-indigo-400 bg-indigo-50' : 'border-transparent bg-slate-50',
+                )}
+              >
+                <FolderIcon className="size-4 text-slate-400" />
+                {group.name}
+                {image.group_id === group.id && (
+                  <span className="ml-auto text-xs text-muted-foreground">当前</span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose}>取消</Button>
+          <Button disabled={target === image.group_id} onClick={move}>移动</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

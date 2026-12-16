@@ -203,6 +203,23 @@ class Character(Base):
     images: Mapped[list[CharacterImage]] = relationship(
         back_populates="character", cascade="all, delete-orphan", order_by="CharacterImage.created_at"
     )
+    image_groups: Mapped[list[CharacterImageGroup]] = relationship(
+        back_populates="character", cascade="all, delete-orphan", order_by="CharacterImageGroup.created_at"
+    )
+
+
+class CharacterImageGroup(Base):
+    """角色参考图分组（如同一角色的舞台照 / 生活照分开管理）。"""
+
+    __tablename__ = "character_image_groups"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+    character: Mapped[Character] = relationship(back_populates="image_groups")
+    images: Mapped[list[CharacterImage]] = relationship(back_populates="group")
 
 
 class CharacterImage(Base):
@@ -211,6 +228,9 @@ class CharacterImage(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), index=True)
     asset_id: Mapped[str] = mapped_column(ForeignKey("assets.id"))
+    group_id: Mapped[str | None] = mapped_column(
+        ForeignKey("character_image_groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(String(30), default="upload")  # upload | generated
     generation_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -218,6 +238,7 @@ class CharacterImage(Base):
 
     character: Mapped[Character] = relationship(back_populates="images")
     asset: Mapped[Asset] = relationship()
+    group: Mapped[CharacterImageGroup | None] = relationship(back_populates="images")
 
 
 class ImportRecord(Base):

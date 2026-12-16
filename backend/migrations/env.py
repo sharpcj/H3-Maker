@@ -1,7 +1,8 @@
 """Alembic 环境配置。
 
 数据库路径来自应用配置（H3MAKER_DATA_DIR），与运行时保持同一来源。
-SQLite 迁移时同样启用外键约束。
+迁移期间关闭 SQLite 外键：render_as_batch 重建被其他表引用的表时，
+隐式 DELETE 会触发外键检查导致失败；应用运行时（app/db.py）仍强制外键。
 """
 
 from __future__ import annotations
@@ -34,9 +35,9 @@ def _run_migrations(offline: bool) -> None:
     if not offline:
 
         @event.listens_for(engine, "connect")
-        def _fk_on(dbapi_connection, _record):
+        def _fk_off(dbapi_connection, _record):
             cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA foreign_keys=OFF")
             cursor.close()
 
     with engine.connect() as connection:

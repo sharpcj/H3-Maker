@@ -18,6 +18,7 @@ from .domain import (
     Asset,
     Character,
     CharacterImage,
+    CharacterImageGroup,
     ImportRecord,
     LyricsRevision,
     Project,
@@ -78,9 +79,13 @@ def image_generation_handler(ctx: JobContext) -> dict:
         if character_id:
             character = session.get(Character, character_id)
             if character is not None:
+                group_id = payload.get("group_id")
+                if group_id and session.get(CharacterImageGroup, group_id) is None:
+                    group_id = None
                 image = CharacterImage(
                     character_id=character_id, asset_id=asset.id,
                     source="generated", generation_job_id=ctx.job_id,
+                    group_id=group_id,
                 )
                 session.add(image)
         session.flush()

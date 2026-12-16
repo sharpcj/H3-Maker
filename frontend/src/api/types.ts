@@ -95,11 +95,18 @@ export function isJobActive(status: JobStatus): boolean {
 
 // ---------- M1：角色 / 素材 / 导入 ----------
 
+export interface CharacterImageGroup {
+  id: string
+  name: string
+  created_at: string
+}
+
 export interface CharacterImage {
   id: string
   asset_id: string
   is_primary: boolean
   source: string
+  group_id: string | null
   created_at: string
 }
 
@@ -112,6 +119,7 @@ export interface Character {
   revision: number
   created_at: string
   updated_at: string
+  groups: CharacterImageGroup[]
   images: CharacterImage[]
 }
 

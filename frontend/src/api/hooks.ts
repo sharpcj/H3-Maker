@@ -104,7 +104,8 @@ export function useCreateCharacter() {
 export function useGenerateCharacterImage(characterId: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (prompt: string) => api.generateCharacterImage(characterId, prompt),
+    mutationFn: (vars: { prompt: string; groupId?: string }) =>
+      api.generateCharacterImage(characterId, vars.prompt, vars.groupId),
     onSuccess: () => {
       // 生成是异步任务：先刷新任务，由轮询带动角色刷新
       queryClient.invalidateQueries({ queryKey: ['jobs'] })

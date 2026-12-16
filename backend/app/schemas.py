@@ -125,6 +125,21 @@ class CharacterUpdate(BaseModel):
 class ImageGenerate(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     provider_config_id: str | None = None
+    group_id: str | None = None
+
+
+class CharacterGroupCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class CharacterGroupUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class CharacterImageUpdate(BaseModel):
+    """参考图属性调整：目前仅支持移动分组（null 表示移出分组）。"""
+
+    group_id: str | None = None
 
 
 class ImportCreate(BaseModel):

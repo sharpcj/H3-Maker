@@ -62,9 +62,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-async function upload<T>(path: string, file: File): Promise<T> {
+async function upload<T>(path: string, file: File, extraFields: Record<string, string> = {}): Promise<T> {
   const form = new FormData()
   form.append('file', file)
+  for (const [key, value] of Object.entries(extraFields)) {
+    form.append(key, value)
+  }
   const res = await fetch(`${BASE}${path}`, { method: 'POST', body: form })
   if (!res.ok) {
     throw new ApiError(res.status, 'upload_failed', `上传失败: ${res.statusText}`)
@@ -108,15 +111,38 @@ export const api = {
     id: string,
     body: { revision: number; name?: string; description?: string; tags?: string[]; status?: string },
   ) => request<Character>(`/characters/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  uploadCharacterImage: (id: string, file: File) =>
-    upload<{ id: string; asset_id: string }>(`/characters/${id}/images`, file),
-  generateCharacterImage: (id: string, prompt: string) =>
+  uploadCharacterImage: (id: string, file: File, groupId?: string) =>
+    upload<{ id: string; asset_id: string }>(
+      `/characters/${id}/images`,
+      file,
+      groupId ? { group_id: groupId } : {},
+    ),
+  generateCharacterImage: (id: string, prompt: string, groupId?: string) =>
     request<{ job_id: string }>(`/characters/${id}/images/generate`, {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: JSON.stringify({ prompt, group_id: groupId ?? null }),
     }),
   setPrimaryImage: (characterId: string, imageId: string) =>
     request<{ ok: boolean }>(`/characters/${characterId}/images/${imageId}/primary`, { method: 'PATCH' }),
+  createCharacterGroup: (characterId: string, name: string) =>
+    request<{ id: string; name: string }>(`/characters/${characterId}/groups`, {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+  renameCharacterGroup: (characterId: string, groupId: string, name: string) =>
+    request<{ id: string; name: string }>(`/characters/${characterId}/groups/${groupId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+  deleteCharacterGroup: (characterId: string, groupId: string) =>
+    request<void>(`/characters/${characterId}/groups/${groupId}`, { method: 'DELETE' }),
+  updateCharacterImage: (characterId: string, imageId: string, groupId: string | null) =>
+    request<{ id: string; group_id: string | null }>(
+      `/characters/${characterId}/images/${imageId}`,
+      { method: 'PATCH', body: JSON.stringify({ group_id: groupId }) },
+    ),
+  deleteCharacterImage: (characterId: string, imageId: string) =>
+    request<void>(`/characters/${characterId}/images/${imageId}`, { method: 'DELETE' }),
 
   listAssets: (params: { kind?: string } = {}) =>
     request<{ items: Asset[]; meta: { total: number } }>(`/assets${qs(params)}`),

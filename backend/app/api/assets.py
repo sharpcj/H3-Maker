@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,7 +12,15 @@ from sqlalchemy.orm import Session
 from .. import media, schemas
 from ..config import Settings
 from ..db import Database
-from ..domain import Asset, Character, CharacterImage, ImportRecord, Job, JobStatus
+from ..domain import (
+    Asset,
+    Character,
+    CharacterImage,
+    CharacterImageGroup,
+    ImportRecord,
+    Job,
+    JobStatus,
+)
 from ..services import paginate_query
 from ..services_assets import (
     asset_or_404,
@@ -97,14 +105,88 @@ async def upload_character_image(
     character_id: str,
     request: Request,
     file: UploadFile = File(...),
+    group_id: str | None = Form(None),
     session: Session = SessionDep,
 ):
     character = character_or_404(session, character_id)
     asset = await _register_upload(session, request, file, "image")
-    image = CharacterImage(character_id=character.id, asset_id=asset.id, source="upload")
+    if group_id and session.get(CharacterImageGroup, group_id) is None:
+        raise HTTPException(status_code=422, detail={"code": "group_not_found", "message": "分组不存在"})
+    image = CharacterImage(
+        character_id=character.id, asset_id=asset.id, source="upload", group_id=group_id
+    )
     session.add(image)
     session.flush()
-    return {"id": image.id, "asset_id": asset.id, "is_primary": image.is_primary, "source": image.source}
+    return {
+        "id": image.id, "asset_id": asset.id, "is_primary": image.is_primary,
+        "source": image.source, "group_id": image.group_id,
+    }
+
+
+@router.post("/characters/{character_id}/groups", status_code=201, tags=["characters"])
+def create_character_group(
+    character_id: str, body: schemas.CharacterGroupCreate, session: Session = SessionDep
+):
+    character = character_or_404(session, character_id)
+    name = body.name.strip()
+    if any(g.name == name for g in character.image_groups):
+        raise HTTPException(status_code=409, detail={"code": "duplicate_group", "message": "同名分组已存在"})
+    group = CharacterImageGroup(character_id=character.id, name=name)
+    session.add(group)
+    session.flush()
+    return {"id": group.id, "name": group.name, "created_at": group.created_at}
+
+
+@router.patch("/characters/{character_id}/groups/{group_id}", tags=["characters"])
+def rename_character_group(
+    character_id: str, group_id: str, body: schemas.CharacterGroupUpdate, session: Session = SessionDep
+):
+    character = character_or_404(session, character_id)
+    group = session.get(CharacterImageGroup, group_id)
+    if group is None or group.character_id != character.id:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "分组不存在"})
+    name = body.name.strip()
+    if any(g.id != group.id and g.name == name for g in character.image_groups):
+        raise HTTPException(status_code=409, detail={"code": "duplicate_group", "message": "同名分组已存在"})
+    group.name = name
+    session.flush()
+    return {"id": group.id, "name": group.name, "created_at": group.created_at}
+
+
+@router.delete("/characters/{character_id}/groups/{group_id}", status_code=204, tags=["characters"])
+def remove_character_group(
+    character_id: str, group_id: str, session: Session = SessionDep
+):
+    """删除分组：组内参考图移出为未分组，不删除图片。"""
+    character = character_or_404(session, character_id)
+    group = session.get(CharacterImageGroup, group_id)
+    if group is None or group.character_id != character.id:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "分组不存在"})
+    for image in group.images:
+        image.group_id = None
+    session.delete(group)
+    session.flush()
+
+
+@router.patch("/characters/{character_id}/images/{image_id}", tags=["characters"])
+def update_character_image(
+    character_id: str, image_id: str, body: schemas.CharacterImageUpdate, session: Session = SessionDep
+):
+    """调整参考图分组；group_id 传 null 表示移出分组。"""
+    character = character_or_404(session, character_id)
+    image = session.get(CharacterImage, image_id)
+    if image is None or image.character_id != character.id:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "参考图不存在"})
+    if body.group_id is not None:
+        group = session.get(CharacterImageGroup, body.group_id)
+        if group is None or group.character_id != character.id:
+            raise HTTPException(status_code=422, detail={"code": "group_not_found", "message": "分组不存在"})
+    image.group_id = body.group_id
+    session.flush()
+    return {
+        "id": image.id, "asset_id": image.asset_id, "is_primary": image.is_primary,
+        "source": image.source, "group_id": image.group_id,
+    }
 
 
 @router.post("/characters/{character_id}/images/generate", status_code=202, tags=["characters"])
@@ -114,6 +196,8 @@ def generate_character_image(
     session: Session = SessionDep,
 ):
     character = character_or_404(session, character_id)
+    if body.group_id and session.get(CharacterImageGroup, body.group_id) is None:
+        raise HTTPException(status_code=422, detail={"code": "group_not_found", "message": "分组不存在"})
     job = Job(
         kind="image_generation",
         status=JobStatus.queued.value,
@@ -121,6 +205,7 @@ def generate_character_image(
             "character_id": character.id,
             "prompt": body.prompt,
             "provider_config_id": body.provider_config_id,
+            "group_id": body.group_id,
         },
     )
     session.add(job)
@@ -259,10 +344,14 @@ def _character_out(c: Character) -> dict:
         "id": c.id, "name": c.name, "description": c.description, "tags": c.tags,
         "status": c.status, "revision": c.revision,
         "created_at": c.created_at, "updated_at": c.updated_at,
+        "groups": [
+            {"id": g.id, "name": g.name, "created_at": g.created_at}
+            for g in c.image_groups
+        ],
         "images": [
             {
                 "id": img.id, "asset_id": img.asset_id, "is_primary": img.is_primary,
-                "source": img.source, "created_at": img.created_at,
+                "source": img.source, "group_id": img.group_id, "created_at": img.created_at,
             }
             for img in c.images
         ],
