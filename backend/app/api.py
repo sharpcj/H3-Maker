@@ -1,0 +1,194 @@
+"""API 路由：/api/v1。
+
+耗时命令只提交任务并返回 202（job_id + run_id），不在请求内执行长耗时操作。
+"""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session
+
+from . import schemas, services
+from .config import Settings, get_settings
+from .db import Database
+from .domain import Job, JobStatus, WorkflowRun
+from .jobs_registry import registered_kinds
+
+router = APIRouter()
+
+
+def get_session(request: Request):
+    """每请求一个会话：成功提交，异常回滚（业务服务内部不自行提交）。"""
+    db: Database = request.app.state.db
+    session = db.session_factory()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+
+SessionDep = Depends(get_session)
+
+
+# ---------- 健康检查 ----------
+
+
+@router.get("/health", response_model=schemas.HealthOut, tags=["system"])
+def health(request: Request):
+    db: Database = request.app.state.db
+    settings: Settings = request.app.state.settings
+    try:
+        with db.session() as session:
+            session.execute(text("SELECT 1"))
+        db_status = "ok"
+    except Exception as exc:  # 健康检查必须如实反映故障
+        db_status = f"error: {exc}"
+    return schemas.HealthOut(
+        status="ok" if db_status == "ok" else "degraded",
+        app=settings.app_name,
+        version="0.1.0",
+        db=db_status,
+        worker_kinds=registered_kinds(),
+    )
+
+
+# ---------- 项目 ----------
+
+
+@router.get("/projects", response_model=schemas.ProjectPage, tags=["projects"])
+def list_projects(
+    session: Session = SessionDep,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    status: str | None = None,
+):
+    result = services.list_projects(session, page, page_size, status)
+    return schemas.ProjectPage(
+        items=[_project_out(p) for p in result.items],
+        meta=schemas.PageMeta(total=result.total, page=page, page_size=page_size),
+    )
+
+
+@router.post("/projects", response_model=schemas.ProjectOut, status_code=201, tags=["projects"])
+def create_project(body: schemas.ProjectCreate, session: Session = SessionDep):
+    project = services.create_project(session, body.name, body.goal)
+    return _project_out(project)
+
+
+@router.get("/projects/{project_id}", response_model=schemas.ProjectOut, tags=["projects"])
+def get_project(project_id: str, session: Session = SessionDep):
+    return _project_out(services.get_project_or_404(session, project_id))
+
+
+@router.patch("/projects/{project_id}", response_model=schemas.ProjectOut, tags=["projects"])
+def update_project(project_id: str, body: schemas.ProjectUpdate, session: Session = SessionDep):
+    project = services.get_project_or_404(session, project_id)
+    updated = services.update_project(
+        session, project,
+        revision=body.revision, name=body.name, goal=body.goal, status=body.status,
+    )
+    return _project_out(updated)
+
+
+# ---------- 运行 ----------
+
+
+@router.post(
+    "/projects/{project_id}/runs",
+    response_model=schemas.RunAccepted,
+    status_code=202,
+    tags=["projects"],
+)
+def submit_run(project_id: str, body: schemas.RunSubmit, session: Session = SessionDep):
+    """提交一次运行（M0 仅支持 mock_generation）。同一事务内创建 run 与 job。"""
+    project = services.get_project_or_404(session, project_id)
+    run, job = services.submit_run(session, project, body.kind, body.input)
+    return schemas.RunAccepted(run_id=run.id, job_id=job.id, status=job.status)
+
+
+@router.get("/runs/{run_id}", response_model=schemas.RunOut, tags=["projects"])
+def get_run(run_id: str, session: Session = SessionDep):
+    run = session.get(WorkflowRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "运行不存在"})
+    return schemas.RunOut(
+        id=run.id,
+        project_id=run.project_id,
+        kind=run.kind,
+        status=run.status,
+        input_snapshot=run.input_snapshot,
+        created_at=run.created_at,
+        finished_at=run.finished_at,
+        steps=[
+            schemas.StepRunOut(
+                id=s.id, seq=s.seq, name=s.name, status=s.status,
+                output=s.output, error=s.error, started_at=s.started_at, finished_at=s.finished_at,
+            )
+            for s in run.steps
+        ],
+        jobs=[_job_out(j) for j in run.jobs],
+    )
+
+
+# ---------- 任务 ----------
+
+
+@router.get("/jobs", response_model=schemas.JobPage, tags=["jobs"])
+def list_jobs(
+    session: Session = SessionDep,
+    project_id: str | None = None,
+    status: str | None = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
+    stmt = select(Job).order_by(Job.created_at.desc())
+    if project_id:
+        stmt = stmt.where(Job.project_id == project_id)
+    if status:
+        if status not in {s.value for s in JobStatus}:
+            raise HTTPException(status_code=422, detail={"code": "invalid_status", "message": "无效的任务状态"})
+        stmt = stmt.where(Job.status == status)
+    items, total = services.paginate_query(session, stmt, page, page_size)
+    return schemas.JobPage(
+        items=[_job_out(j) for j in items],
+        meta=schemas.PageMeta(total=total, page=page, page_size=page_size),
+    )
+
+
+@router.get("/jobs/{job_id}", response_model=schemas.JobOut, tags=["jobs"])
+def get_job(job_id: str, session: Session = SessionDep):
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "任务不存在"})
+    return _job_out(job)
+
+
+@router.post("/jobs/{job_id}/cancel", response_model=schemas.JobOut, status_code=202, tags=["jobs"])
+def cancel_job(job_id: str, session: Session = SessionDep):
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "任务不存在"})
+    return _job_out(services.cancel_job(session, job))
+
+
+# ---------- 序列化 ----------
+
+
+def _project_out(p) -> schemas.ProjectOut:
+    return schemas.ProjectOut(
+        id=p.id, name=p.name, goal=p.goal, status=p.status,
+        revision=p.revision, created_at=p.created_at, updated_at=p.updated_at,
+    )
+
+
+def _job_out(j: Job) -> schemas.JobOut:
+    return schemas.JobOut(
+        id=j.id, kind=j.kind, project_id=j.project_id, run_id=j.run_id,
+        status=j.status, attempt=j.attempt, cancel_requested=j.cancel_requested,
+        error=j.error, created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at,
+    )

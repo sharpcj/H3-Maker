@@ -1,0 +1,6 @@
+@import "tailwindcss";
+
+/* M0 基础样式：shadcn/ui 将在后续里程碑按技术方案引入 */
+body {
+  @apply bg-slate-50 text-slate-900 antialiased;
+}
