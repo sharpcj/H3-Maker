@@ -1,61 +1,59 @@
+import { useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import {
-  CheckIcon,
-  CircleDashedIcon,
-  FlaskConicalIcon,
-} from 'lucide-react'
+import { ClapperboardIcon, FlaskConicalIcon, PlusIcon } from 'lucide-react'
 
 import {
   errorMessage,
-  useCancelJob,
+  useAssets,
+  useCharacters,
+  useCreateTask,
   useProject,
-  useProjectJobs,
+  useProjectTasks,
   useSubmitRun,
-  useWorkbench,
 } from '@/api/hooks'
-import { isJobActive } from '@/api/types'
-import { EmptyState, PageHeader, StatusBadge, jobKindLabel } from '@/components/common'
-import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { cn, formatTime } from '@/lib/utils'
-import { InputsPanel, LyricsPanel } from './panels'
-import { ChecksPanel, ComposePanel, PublishPanel } from './production-panels'
-import { StoryboardPanel } from './storyboard-panel'
+  EmptyState,
+  PageHeader,
+  StageTrack,
+  cardsGridClass,
+  cardLinkClass,
+} from '@/components/common'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { cn, formatDuration, formatTime } from '@/lib/utils'
+import type { TaskStage } from '@/api/types'
 
-const TAB_ITEMS = [
-  { key: 'overview', label: '概览' },
-  { key: 'input', label: '输入' },
-  { key: 'lyrics', label: '歌曲与歌词' },
-  { key: 'storyboard', label: '分镜' },
-  { key: 'compose', label: '合成' },
-  { key: 'checks', label: '检查' },
-  { key: 'publish', label: '发布' },
-] as const
+const NONE_VALUE = '__none__'
+
+const RESOLUTIONS = ['480P', '768P', '2K'] as const
+const ASPECT_RATIOS = ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'] as const
+const MODELS = ['MiniMax-H3', 'MiniMax-H3-Max'] as const
 
 export function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>()
   const { data: project } = useProject(projectId)
-  const { data: workbench } = useWorkbench(projectId)
-
-  const confirmed = (workbench?.storyboards ?? [])[0]?.status === 'confirmed'
-  const hasRender = (workbench?.renders ?? []).some((render) => render.status === 'succeeded')
-
-  const steps = [
-    { label: '素材与输入', done: Boolean(workbench?.input?.main_audio_asset_id) },
-    { label: '歌曲/歌词', done: (workbench?.lyrics ?? []).length > 0 },
-    { label: '分镜确认', done: confirmed },
-    { label: '生成与合成', done: hasRender },
-    { label: '检查与发布', done: hasRender },
-  ]
+  const { data: tasks, isLoading, error } = useProjectTasks(projectId)
+  const submitRun = useSubmitRun(projectId)
+  const [createOpen, setCreateOpen] = useState(false)
 
   return (
     <div className="flex flex-col gap-6">
@@ -66,158 +64,349 @@ export function ProjectDetailPage() {
       </div>
 
       <PageHeader
-        title={project?.name ?? '项目工作台'}
-        description={project?.goal || '按标签推进：输入 → 歌词 → 分镜 → 合成 → 检查 → 发布'}
+        title={project?.name ?? '项目'}
+        description={project?.description || '项目是素材与任务的分组容器；在下方新建视频制作任务。'}
+        actions={
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              onClick={() => submitRun.mutate({ stages: 3, stage_seconds: 0.4 })}
+              disabled={submitRun.isPending}
+            >
+              <FlaskConicalIcon />
+              模拟生成任务
+            </Button>
+            <Button onClick={() => setCreateOpen(true)}>
+              <PlusIcon />
+              新建任务
+            </Button>
+          </div>
+        }
       />
+      {submitRun.isError && (
+        <p className="text-sm text-red-600">{errorMessage(submitRun.error)}</p>
+      )}
 
-      {/* 工作流步骤条 */}
-      <Card>
-        <CardContent className="flex flex-wrap items-center gap-y-3">
-          {steps.map((step, index) => (
-            <div key={step.label} className="flex items-center">
-              {index > 0 && (
-                <span
-                  className={cn(
-                    'mx-3 h-px w-8 sm:w-12',
-                    step.done ? 'bg-indigo-300' : 'bg-slate-200',
-                  )}
-                />
-              )}
-              <span
-                className={cn(
-                  'flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[13px] font-medium',
-                  step.done
-                    ? 'bg-indigo-50 text-indigo-700'
-                    : 'bg-slate-100 text-slate-500',
-                )}
-              >
-                {step.done ? (
-                  <CheckIcon className="size-3.5" />
-                ) : (
-                  <CircleDashedIcon className="size-3.5" />
-                )}
-                {step.label}
-              </span>
-            </div>
+      {projectId && (
+        <CreateTaskDialog
+          projectId={projectId}
+          open={createOpen}
+          onOpenChange={setCreateOpen}
+        />
+      )}
+
+      {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
+
+      {isLoading && (
+        <div className={cardsGridClass}>
+          {Array.from({ length: 3 }).map((_, index) => (
+            <Skeleton key={index} className="h-44 rounded-xl" />
           ))}
-        </CardContent>
-      </Card>
+        </div>
+      )}
 
-      <Tabs defaultValue="overview">
-        <TabsList>
-          {TAB_ITEMS.map((item) => (
-            <TabsTrigger key={item.key} value={item.key}>
-              {item.label}
-              {item.key === 'storyboard' && workbench && workbench.storyboards.length > 0 && (
-                <span className="rounded-full bg-slate-200 px-1.5 text-xs text-slate-600">
-                  {workbench.storyboards[0].shots.length}
+      {tasks && tasks.length === 0 && (
+        <EmptyState
+          icon={<ClapperboardIcon className="size-5" />}
+          title="还没有视频制作任务"
+          description="新建任务并填写 MiniMax H3 生成参数，即可推进生成流水线。"
+          action={<Button onClick={() => setCreateOpen(true)}><PlusIcon />新建任务</Button>}
+        />
+      )}
+
+      {tasks && tasks.length > 0 && (
+        <div className="flex flex-col gap-3">
+          {tasks.map((task) => (
+            <Link key={task.id} to={`/tasks/${task.id}`} className={cn(cardLinkClass, 'p-4')}>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="min-w-0 truncate text-sm font-semibold group-hover:text-indigo-700">
+                  {task.name}
+                </h2>
+                <span className="ml-auto text-xs text-muted-foreground">
+                  创建于 {formatTime(task.created_at)}
                 </span>
+              </div>
+              <div className="mt-3">
+                <StageTrack
+                  stage={task.status as TaskStage}
+                  shots={task.shots}
+                  selected={task.selected}
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
+                <span>{task.model}</span>
+                <span>{task.resolution}</span>
+                <span>{task.aspect_ratio}</span>
+                <span>{task.duration_seconds}s</span>
+                <span>迭代 {task.iteration_steps} 步</span>
+                {task.reference_image_ids.length > 0 && (
+                  <span>参考图 {task.reference_image_ids.length}</span>
+                )}
+                {task.reference_audio_asset_id && <span>有参考音频</span>}
+              </div>
+              {task.render_error && (
+                <p className="mt-1 truncate text-xs text-red-500" title={task.render_error}>
+                  合成失败：{task.render_error}
+                </p>
               )}
-            </TabsTrigger>
+            </Link>
           ))}
-        </TabsList>
-
-        <TabsContent value="overview">
-          <OverviewPanel projectId={projectId!} />
-        </TabsContent>
-        <TabsContent value="input">
-          {projectId && <InputsPanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-        <TabsContent value="lyrics">
-          {projectId && <LyricsPanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-        <TabsContent value="storyboard">
-          {projectId && <StoryboardPanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-        <TabsContent value="compose">
-          {projectId && <ComposePanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-        <TabsContent value="checks">
-          {projectId && <ChecksPanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-        <TabsContent value="publish">
-          {projectId && <PublishPanel projectId={projectId} onChanged={() => undefined} />}
-        </TabsContent>
-      </Tabs>
+        </div>
+      )}
     </div>
   )
 }
 
-function OverviewPanel({ projectId }: { projectId: string }) {
-  const { data: jobPage } = useProjectJobs(projectId)
-  const submitRun = useSubmitRun(projectId)
-  const cancelJob = useCancelJob()
-  const jobs = jobPage?.items ?? []
+// ---------- 新建任务（MiniMax H3 参数） ----------
+
+function CreateTaskDialog({
+  projectId,
+  open,
+  onOpenChange,
+}: {
+  projectId: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const createTask = useCreateTask(projectId)
+  const { data: characters } = useCharacters()
+  const { data: assets } = useAssets()
+
+  const [name, setName] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [imageIds, setImageIds] = useState<string[]>([])
+  const [audioId, setAudioId] = useState('')
+  const [videoIds, setVideoIds] = useState<string[]>([])
+  const [model, setModel] = useState<string>('MiniMax-H3')
+  const [resolution, setResolution] = useState<string>('768P')
+  const [aspectRatio, setAspectRatio] = useState<string>('16:9')
+  const [duration, setDuration] = useState(10)
+  const [iterationSteps, setIterationSteps] = useState(1)
+  const [watermark, setWatermark] = useState(false)
+
+  const audioAssets = (assets?.items ?? []).filter((asset) => asset.kind === 'audio')
+  const videoAssets = (assets?.items ?? []).filter((asset) => asset.kind === 'video')
+  const characterImages = (characters ?? []).flatMap((character) =>
+    character.images.map((image) => ({ character, image })),
+  )
+
+  const toggleId = (list: string[], id: string, max: number): string[] => {
+    if (list.includes(id)) return list.filter((item) => item !== id)
+    if (list.length >= max) return list
+    return [...list, id]
+  }
+
+  const handleSubmit = (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!name.trim()) return
+    createTask.mutate(
+      {
+        name: name.trim(),
+        prompt: prompt.trim(),
+        reference_image_ids: imageIds,
+        reference_audio_asset_id: audioId || null,
+        reference_video_asset_ids: videoIds,
+        model,
+        resolution,
+        aspect_ratio: aspectRatio,
+        duration_seconds: duration,
+        iteration_steps: iterationSteps,
+        watermark,
+      },
+      {
+        onSuccess: () => {
+          setName('')
+          setPrompt('')
+          setImageIds([])
+          setAudioId('')
+          setVideoIds([])
+          onOpenChange(false)
+        },
+      },
+    )
+  }
 
   return (
-    <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <CardTitle>任务记录</CardTitle>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => submitRun.mutate({ stages: 3, stage_seconds: 0.4 })}
-            disabled={submitRun.isPending}
-          >
-            <FlaskConicalIcon />
-            模拟生成任务
-          </Button>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {submitRun.isError && (
-            <p className="text-sm text-red-600">{errorMessage(submitRun.error)}</p>
-          )}
-          {jobs.length === 0 ? (
-            <EmptyState title="暂无任务" description="提交任务后，执行进度会实时显示在这里。" />
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>任务</TableHead>
-                  <TableHead>类型</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>创建时间</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {jobs.map((job) => (
-                  <TableRow key={job.id}>
-                    <TableCell className="font-mono text-xs text-slate-500">
-                      {job.id.slice(0, 8)}…
-                    </TableCell>
-                    <TableCell className="text-sm">{jobKindLabel(job.kind)}</TableCell>
-                    <TableCell>
-                      <StatusBadge status={job.status} />
-                      {job.error && (
-                        <p className="mt-1 max-w-md truncate text-xs text-red-500" title={job.error}>
-                          {job.error}
-                        </p>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">
-                      {formatTime(job.created_at)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {isJobActive(job.status) && !job.cancel_requested && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="text-red-600 hover:bg-red-50 hover:text-red-700"
-                          onClick={() => cancelJob.mutate(job.id)}
-                        >
-                          取消
-                        </Button>
-                      )}
-                    </TableCell>
-                  </TableRow>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>新建视频制作任务</DialogTitle>
+          <DialogDescription>
+            一个任务对应一支视频的完整制作流水线；参数对齐 MiniMax H3 视频生成。
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="task-name">任务名称 *</Label>
+              <Input
+                id="task-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="例如：夏日单曲 MV"
+                autoFocus
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>模型</Label>
+              <Select value={model} onValueChange={setModel}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {MODELS.map((item) => (
+                    <SelectItem key={item} value={item}>{item}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="task-prompt">提示词 / 创作要求（H3 text）</Label>
+            <Textarea
+              id="task-prompt"
+              value={prompt}
+              onChange={(event) => setPrompt(event.target.value)}
+              placeholder="画面风格、情绪、运镜要求…"
+              className="min-h-20"
+            />
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <Label>分辨率</Label>
+              <Select value={resolution} onValueChange={setResolution}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {RESOLUTIONS.map((item) => (
+                    <SelectItem key={item} value={item}>{item}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>宽高比</Label>
+              <Select value={aspectRatio} onValueChange={setAspectRatio}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  {ASPECT_RATIOS.map((item) => (
+                    <SelectItem key={item} value={item}>{item}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5">
+                <Label>时长（秒）</Label>
+                <Input
+                  type="number"
+                  min={4}
+                  max={15}
+                  value={duration}
+                  onChange={(event) => setDuration(Number(event.target.value))}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <Label>迭代步数</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={iterationSteps}
+                  onChange={(event) => setIterationSteps(Number(event.target.value))}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            <Label>参考图（最多 9 张）</Label>
+            {characterImages.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                还没有角色参考图，可先到「角色资产」上传或生成。
+              </p>
+            ) : (
+              <ul className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                {characterImages.map(({ character, image }) => (
+                  <li key={image.id}>
+                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm hover:bg-slate-50">
+                      <input
+                        type="checkbox"
+                        checked={imageIds.includes(image.id)}
+                        onChange={() => setImageIds((prev) => toggleId(prev, image.id, 9))}
+                      />
+                      <span className="min-w-0 truncate">
+                        {character.name} · {image.source === 'generated' ? '生成图' : '上传图'}
+                        {image.is_primary ? '（主图）' : ''}
+                      </span>
+                    </label>
+                  </li>
                 ))}
-              </TableBody>
-            </Table>
+              </ul>
+            )}
+          </div>
+
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <Label>参考音频</Label>
+              <Select
+                value={audioId || NONE_VALUE}
+                onValueChange={(value) => setAudioId(value === NONE_VALUE ? '' : value)}
+              >
+                <SelectTrigger><SelectValue placeholder="未选择" /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>未选择</SelectItem>
+                  {audioAssets.map((asset) => (
+                    <SelectItem key={asset.id} value={asset.id}>
+                      {asset.original_name}
+                      {asset.media_info?.duration_ms != null
+                        ? `（${formatDuration(asset.media_info.duration_ms)}）`
+                        : ''}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>参考视频（最多 3 段）</Label>
+              {videoAssets.length === 0 ? (
+                <p className="text-xs text-muted-foreground">素材库暂无视频。</p>
+              ) : (
+                <ul className="max-h-28 space-y-1 overflow-y-auto">
+                  {videoAssets.map((asset) => (
+                    <li key={asset.id}>
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm hover:bg-slate-50">
+                        <input
+                          type="checkbox"
+                          checked={videoIds.includes(asset.id)}
+                          onChange={() => setVideoIds((prev) => toggleId(prev, asset.id, 3))}
+                        />
+                        <span className="min-w-0 truncate">{asset.original_name}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
+            <Switch checked={watermark} onCheckedChange={setWatermark} />
+            添加水印
+          </label>
+
+          {createTask.isError && (
+            <p className="text-sm text-red-600">{errorMessage(createTask.error)}</p>
           )}
-        </CardContent>
-      </Card>
-    </div>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              取消
+            </Button>
+            <Button type="submit" disabled={createTask.isPending || !name.trim()}>
+              {createTask.isPending ? '创建中…' : '创建任务'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }

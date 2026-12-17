@@ -1,12 +1,12 @@
-"""项目工作台路由：输入、歌曲/歌词、分镜、镜头、合成、检查、发布。"""
+"""任务工作台路由：歌曲/歌词、分镜、镜头、合成、检查、发布（均挂在视频制作任务下）。"""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import schemas
+from .. import schemas, services
 from ..db import Database
 from ..domain import (
     AnalysisRevision,
@@ -15,14 +15,13 @@ from ..domain import (
     Job,
     JobStatus,
     LyricsRevision,
-    Project,
-    ProjectInput,
     PromptRevision,
     PublishRun,
     Render,
     Shot,
     ShotOutput,
     StoryboardRevision,
+    Task,
 )
 
 router = APIRouter()
@@ -54,22 +53,15 @@ def _409(code: str, message: str) -> HTTPException:
     return HTTPException(status_code=409, detail={"code": code, "message": message})
 
 
-def _project(session: Session, project_id: str) -> Project:
-    project = session.get(Project, project_id)
-    if project is None:
-        raise _404("项目不存在")
-    return project
+def _task(session: Session, task_id: str) -> Task:
+    task = session.get(Task, task_id)
+    if task is None:
+        raise _404("任务不存在")
+    return task
 
 
-def _latest_input(session: Session, project_id: str) -> ProjectInput | None:
-    return session.scalar(
-        select(ProjectInput).where(ProjectInput.project_id == project_id)
-        .order_by(ProjectInput.revision.desc()).limit(1)
-    )
-
-
-def _submit_job(session: Session, kind: str, payload: dict, project_id: str | None) -> Job:
-    job = Job(kind=kind, status=JobStatus.queued.value, payload=payload, project_id=project_id)
+def _submit_job(session: Session, kind: str, payload: dict, task_id: str | None) -> Job:
+    job = Job(kind=kind, status=JobStatus.queued.value, payload=payload, task_id=task_id)
     session.add(job)
     session.flush()
     return job
@@ -84,62 +76,21 @@ def _lock(row, expected: int) -> None:
         raise _revision_conflict(row.revision)
 
 
-# ---------- 输入 ----------
-
-
-@router.get("/projects/{project_id}/input", tags=["workbench"])
-def get_project_input(project_id: str, session: Session = SessionDep):
-    project = _project(session, project_id)
-    row = _latest_input(session, project.id)
-    if row is None:
-        return None
-    return _input_out(row)
-
-
-@router.put("/projects/{project_id}/input", status_code=201, tags=["workbench"])
-def save_project_input(project_id: str, body: schemas.ProjectInputUpdate, session: Session = SessionDep):
-    """保存输入即创建新版本（输入版本可追踪，PRD 6.3）。"""
-    project = _project(session, project_id)
-    current = _latest_input(session, project.id)
-    row = ProjectInput(
-        project_id=project.id,
-        character_id=body.character_id,
-        character_image_id=body.character_image_id,
-        main_audio_asset_id=body.main_audio_asset_id,
-        extra_asset_ids=body.extra_asset_ids or [],
-        description=body.description or "",
-    )
-    if current is not None:
-        row.revision = current.revision + 1
-    session.add(row)
-    session.flush()
-    return _input_out(row)
-
-
-def _input_out(row: ProjectInput) -> dict:
-    return {
-        "id": row.id, "project_id": row.project_id, "character_id": row.character_id,
-        "character_image_id": row.character_image_id, "main_audio_asset_id": row.main_audio_asset_id,
-        "extra_asset_ids": row.extra_asset_ids, "description": row.description,
-        "revision": row.revision, "created_at": row.created_at,
-    }
-
-
 # ---------- 歌曲分析与歌词 ----------
 
 
-@router.post("/projects/{project_id}/analysis", status_code=202, tags=["workbench"])
-def start_analysis(project_id: str, request: Request, session: Session = SessionDep):
-    _project(session, project_id)
-    job = _submit_job(session, "song_analysis", {}, project_id)
+@router.post("/tasks/{task_id}/analysis", status_code=202, tags=["workbench"])
+def start_analysis(task_id: str, session: Session = SessionDep):
+    task = _task(session, task_id)
+    job = _submit_job(session, "song_analysis", {}, task.id)
     return {"job_id": job.id, "status": job.status}
 
 
-@router.get("/projects/{project_id}/analysis-revisions", tags=["workbench"])
-def list_analysis(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
+@router.get("/tasks/{task_id}/analysis-revisions", tags=["workbench"])
+def list_analysis(task_id: str, session: Session = SessionDep):
+    _task(session, task_id)
     rows = session.execute(
-        select(AnalysisRevision).where(AnalysisRevision.project_id == project_id)
+        select(AnalysisRevision).where(AnalysisRevision.task_id == task_id)
         .order_by(AnalysisRevision.created_at.desc())
     ).scalars().all()
     return [
@@ -148,22 +99,22 @@ def list_analysis(project_id: str, session: Session = SessionDep):
     ]
 
 
-@router.post("/projects/{project_id}/lyrics", status_code=202, tags=["workbench"])
-def start_lyrics(project_id: str, body: schemas.LyricsCreate, session: Session = SessionDep):
-    _project(session, project_id)
+@router.post("/tasks/{task_id}/lyrics", status_code=202, tags=["workbench"])
+def start_lyrics(task_id: str, body: schemas.LyricsCreate, session: Session = SessionDep):
+    task = _task(session, task_id)
     job = _submit_job(
         session, "lyrics_transcribe",
         {"text": body.text, "word_level": body.word_level, "provider_config_id": body.provider_config_id},
-        project_id,
+        task.id,
     )
     return {"job_id": job.id, "status": job.status}
 
 
-@router.get("/projects/{project_id}/lyrics-revisions", tags=["workbench"])
-def list_lyrics(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
+@router.get("/tasks/{task_id}/lyrics-revisions", tags=["workbench"])
+def list_lyrics(task_id: str, session: Session = SessionDep):
+    _task(session, task_id)
     rows = session.execute(
-        select(LyricsRevision).where(LyricsRevision.project_id == project_id)
+        select(LyricsRevision).where(LyricsRevision.task_id == task_id)
         .order_by(LyricsRevision.created_at.desc())
     ).scalars().all()
     return [
@@ -177,14 +128,15 @@ def list_lyrics(project_id: str, session: Session = SessionDep):
     ]
 
 
-@router.post("/projects/{project_id}/lyrics-revisions/{revision_id}/revise", status_code=201, tags=["workbench"])
-def revise_lyrics(project_id: str, revision_id: str, body: schemas.LyricsRevise, session: Session = SessionDep):
+@router.post("/tasks/{task_id}/lyrics-revisions/{revision_id}/revise", status_code=201, tags=["workbench"])
+def revise_lyrics(task_id: str, revision_id: str, body: schemas.LyricsRevise, session: Session = SessionDep):
     """人工修订创建新版本，不覆盖识别/对齐结果（PRD 6.4）。"""
+    _task(session, task_id)
     base = session.get(LyricsRevision, revision_id)
-    if base is None or base.project_id != project_id:
+    if base is None or base.task_id != task_id:
         raise _404("歌词版本不存在")
     new = LyricsRevision(
-        project_id=project_id,
+        task_id=task_id,
         kind="manual",
         text=body.text if body.text is not None else base.text,
         lines=body.lines if body.lines is not None else base.lines,
@@ -200,18 +152,18 @@ def revise_lyrics(project_id: str, revision_id: str, body: schemas.LyricsRevise,
 # ---------- 分镜与镜头 ----------
 
 
-@router.post("/projects/{project_id}/storyboard", status_code=202, tags=["workbench"])
-def start_storyboard(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
-    job = _submit_job(session, "storyboard_generation", {}, project_id)
+@router.post("/tasks/{task_id}/storyboard", status_code=202, tags=["workbench"])
+def start_storyboard(task_id: str, session: Session = SessionDep):
+    task = _task(session, task_id)
+    job = _submit_job(session, "storyboard_generation", {}, task.id)
     return {"job_id": job.id, "status": job.status}
 
 
-@router.get("/projects/{project_id}/storyboard-revisions", tags=["workbench"])
-def list_storyboards(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
+@router.get("/tasks/{task_id}/storyboard-revisions", tags=["workbench"])
+def list_storyboards(task_id: str, session: Session = SessionDep):
+    _task(session, task_id)
     rows = session.execute(
-        select(StoryboardRevision).where(StoryboardRevision.project_id == project_id)
+        select(StoryboardRevision).where(StoryboardRevision.task_id == task_id)
         .order_by(StoryboardRevision.created_at.desc())
     ).scalars().all()
     return [
@@ -235,6 +187,7 @@ def patch_storyboard(revision_id: str, body: schemas.StoryboardPatch, session: S
     if body.note is not None:
         row.note = body.note
     row.revision += 1
+    services.refresh_task_status(session, row.task_id)
     return {"id": row.id, "status": row.status, "revision": row.revision}
 
 
@@ -293,11 +246,10 @@ def start_shot_generation(
     storyboard = session.get(StoryboardRevision, shot.storyboard_revision_id)
     if storyboard is None or storyboard.status != "confirmed":
         raise _409("storyboard_not_confirmed", "分镜尚未人工确认，不能生成镜头")
-    project_id = storyboard.project_id
     job = _submit_job(
         session, "shot_generation",
         {"shot_id": shot.id, "provider_config_id": provider_config_id},
-        project_id,
+        storyboard.task_id,
     )
     return {"job_id": job.id, "status": job.status}
 
@@ -337,17 +289,21 @@ def select_shot_output(shot_id: str, output_id: str, session: Session = SessionD
     for other in others:
         other.is_selected = False
     output.is_selected = True
+    shot = session.get(Shot, shot_id)
+    storyboard = session.get(StoryboardRevision, shot.storyboard_revision_id) if shot else None
+    if storyboard is not None:
+        services.refresh_task_status(session, storyboard.task_id)
     return {"ok": True}
 
 
 # ---------- 合成与渲染 ----------
 
 
-@router.get("/projects/{project_id}/composition", tags=["workbench"])
-def get_composition(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
+@router.get("/tasks/{task_id}/composition", tags=["workbench"])
+def get_composition(task_id: str, session: Session = SessionDep):
+    _task(session, task_id)
     row = session.scalar(
-        select(CompositionRevision).where(CompositionRevision.project_id == project_id)
+        select(CompositionRevision).where(CompositionRevision.task_id == task_id)
         .order_by(CompositionRevision.revision.desc()).limit(1)
     )
     if row is None:
@@ -355,15 +311,15 @@ def get_composition(project_id: str, session: Session = SessionDep):
     return _composition_out(row)
 
 
-@router.post("/projects/{project_id}/composition-revisions", status_code=201, tags=["workbench"])
-def create_composition(project_id: str, body: schemas.CompositionCreate, session: Session = SessionDep):
-    project = _project(session, project_id)
+@router.post("/tasks/{task_id}/composition-revisions", status_code=201, tags=["workbench"])
+def create_composition(task_id: str, body: schemas.CompositionCreate, session: Session = SessionDep):
+    task = _task(session, task_id)
     current = session.scalar(
-        select(CompositionRevision).where(CompositionRevision.project_id == project.id)
+        select(CompositionRevision).where(CompositionRevision.task_id == task.id)
         .order_by(CompositionRevision.revision.desc()).limit(1)
     )
     row = CompositionRevision(
-        project_id=project.id,
+        task_id=task.id,
         timeline=body.timeline,
         subtitle_style=body.subtitle_style,
         output_spec=body.output_spec,
@@ -377,20 +333,20 @@ def create_composition(project_id: str, body: schemas.CompositionCreate, session
 
 def _composition_out(row: CompositionRevision) -> dict:
     return {
-        "id": row.id, "project_id": row.project_id, "timeline": row.timeline,
+        "id": row.id, "task_id": row.task_id, "timeline": row.timeline,
         "subtitle_style": row.subtitle_style, "output_spec": row.output_spec,
         "revision": row.revision, "created_at": row.created_at,
     }
 
 
-@router.post("/projects/{project_id}/renders", status_code=202, tags=["workbench"])
-def create_render(project_id: str, body: schemas.RenderCreate, session: Session = SessionDep):
-    _project(session, project_id)
+@router.post("/tasks/{task_id}/renders", status_code=202, tags=["workbench"])
+def create_render(task_id: str, body: schemas.RenderCreate, session: Session = SessionDep):
+    task = _task(session, task_id)
     composition = session.get(CompositionRevision, body.composition_revision_id)
-    if composition is None or composition.project_id != project_id:
+    if composition is None or composition.task_id != task.id:
         raise _404("合成配置不存在")
     render = Render(
-        project_id=project_id,
+        task_id=task.id,
         composition_revision_id=composition.id,
         status="queued",
     )
@@ -399,17 +355,18 @@ def create_render(project_id: str, body: schemas.RenderCreate, session: Session 
     job = _submit_job(
         session, "composition_render",
         {"composition_revision_id": composition.id, "render_id": render.id, "preview": body.preview, "preview_ms": body.preview_ms},
-        project_id,
+        task.id,
     )
     render.job_id = job.id
+    services.refresh_task_status(session, task.id)
     return {"render_id": render.id, "job_id": job.id, "status": render.status}
 
 
-@router.get("/projects/{project_id}/renders", tags=["workbench"])
-def list_renders(project_id: str, session: Session = SessionDep):
-    _project(session, project_id)
+@router.get("/tasks/{task_id}/renders", tags=["workbench"])
+def list_renders(task_id: str, session: Session = SessionDep):
+    _task(session, task_id)
     rows = session.execute(
-        select(Render).where(Render.project_id == project_id).order_by(Render.created_at.desc())
+        select(Render).where(Render.task_id == task_id).order_by(Render.created_at.desc())
     ).scalars().all()
     return [
         {
@@ -429,7 +386,7 @@ def start_auto_check(render_id: str, session: Session = SessionDep):
     render = session.get(Render, render_id)
     if render is None:
         raise _404("渲染记录不存在")
-    job = _submit_job(session, "auto_check", {"render_id": render.id}, render.project_id)
+    job = _submit_job(session, "auto_check", {"render_id": render.id}, render.task_id)
     return {"job_id": job.id, "status": job.status}
 
 
@@ -463,6 +420,7 @@ def create_manual_check(render_id: str, body: schemas.ManualCheckCreate, session
     )
     session.add(report)
     session.flush()
+    services.refresh_task_status(session, render.task_id)
     return {"id": report.id, "passed": report.passed, "human_confirmed": report.human_confirmed}
 
 
@@ -531,6 +489,7 @@ def create_publish_run(render_id: str, body: schemas.PublishCreate, session: Ses
     )
     session.add(run)
     session.flush()
-    job = _submit_job(session, "publish", {"publish_id": run.id}, render.project_id)
+    job = _submit_job(session, "publish", {"publish_id": run.id}, render.task_id)
     run.job_id = job.id
+    services.refresh_task_status(session, render.task_id)
     return {"publish_id": run.id, "job_id": job.id, "status": run.status}

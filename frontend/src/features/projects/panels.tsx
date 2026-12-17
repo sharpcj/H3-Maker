@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { MusicIcon, SparklesIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { errorMessage, useAssets, useCharacters, useWorkbench } from '@/api/hooks'
+import { errorMessage, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
 import { EmptyState, FieldRow } from '@/components/common'
 import { Button } from '@/components/ui/button'
@@ -15,183 +15,39 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { formatDuration } from '@/lib/utils'
-import type { AnalysisRevision, LyricsRevision, ProjectInput } from '@/api/types'
-
-const NONE_VALUE = '__none__'
+import type { LyricsRevision, Task } from '@/api/types'
 
 interface PanelProps {
-  projectId: string
+  taskId: string
+  task: Task | null
   onChanged: () => void
 }
 
-// ---------- 输入面板 ----------
+// ---------- 歌词面板（歌曲分析 + 识别/对齐 + 修订） ----------
 
-export function InputsPanel({ projectId, onChanged }: PanelProps) {
+export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
-  const { data: characters } = useCharacters()
-  const { data: assets } = useAssets('audio')
-
-  const [characterId, setCharacterId] = useState('')
-  const [imageId, setImageId] = useState('')
-  const [audioId, setAudioId] = useState('')
-  const [description, setDescription] = useState('')
-  const [initialized, setInitialized] = useState(false)
-
-  const input: ProjectInput | null = workbench?.input ?? null
-
-  useEffect(() => {
-    if (initialized || !workbench) return
-    setInitialized(true)
-    if (workbench.input) {
-      setCharacterId(workbench.input.character_id ?? '')
-      setImageId(workbench.input.character_image_id ?? '')
-      setAudioId(workbench.input.main_audio_asset_id ?? '')
-      setDescription(workbench.input.description ?? '')
-    }
-  }, [workbench, initialized])
-
-  const character = (characters ?? []).find((c) => c.id === characterId)
-
-  const save = async () => {
-    try {
-      await api.saveProjectInput(projectId, {
-        character_id: characterId || null,
-        character_image_id: imageId || null,
-        main_audio_asset_id: audioId || null,
-        description,
-      })
-      queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
-      onChanged()
-    } catch (saveError) {
-      alert(errorMessage(saveError))
-    }
-  }
-
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle>项目输入</CardTitle>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-5">
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <Label>角色</Label>
-            <Select
-              value={characterId || NONE_VALUE}
-              onValueChange={(value) => {
-                setCharacterId(value === NONE_VALUE ? '' : value)
-                setImageId('')
-              }}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="未选择" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
-                {(characters ?? []).map((c) => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label>参考图</Label>
-            <Select
-              value={imageId || NONE_VALUE}
-              onValueChange={(value) => setImageId(value === NONE_VALUE ? '' : value)}
-              disabled={!character}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder={character ? '未选择' : '先选择角色'} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
-                {(character?.images ?? []).map((img) => (
-                  <SelectItem key={img.id} value={img.id}>
-                    {img.source === 'generated' ? '生成图' : '上传图'}
-                    {img.is_primary ? '（主图）' : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label>主音频</Label>
-            <Select
-              value={audioId || NONE_VALUE}
-              onValueChange={(value) => setAudioId(value === NONE_VALUE ? '' : value)}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="未选择" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>未选择</SelectItem>
-                {(assets?.items ?? []).map((asset) => (
-                  <SelectItem key={asset.id} value={asset.id}>
-                    {asset.original_name}
-                    {asset.media_info?.duration_ms != null
-                      ? `（${formatDuration(asset.media_info.duration_ms)}）`
-                      : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label>创作目标 / 期望效果</Label>
-            <Input
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              placeholder="风格、情绪、画面要求…"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 border-t pt-4">
-          <Button onClick={save}>保存输入（生成新版本）</Button>
-          {input && (
-            <span className="text-xs text-muted-foreground">当前版本 revision={input.revision}</span>
-          )}
-        </div>
-      </CardContent>
-    </Card>
-  )
-}
-
-// ---------- 歌词面板 ----------
-
-export function LyricsPanel({ projectId, onChanged }: PanelProps) {
-  const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
+  const { data: workbench } = useWorkbench(taskId)
   const [manualText, setManualText] = useState('')
   const [wordLevel, setWordLevel] = useState(false)
   const [editing, setEditing] = useState<LyricsRevision | null>(null)
 
   const lyrics: LyricsRevision[] = workbench?.lyrics ?? []
   const latest = lyrics[0] ?? null
-  const analysis: AnalysisRevision | undefined = workbench?.analysis?.[0]
+  const analysis = workbench?.analysis?.[0]
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
+    queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     onChanged()
   }
 
   const runRecognition = async () => {
     try {
-      await api.startLyrics(projectId, manualText.trim() ? { text: manualText.trim(), word_level: wordLevel } : { word_level: wordLevel })
+      await api.startLyrics(taskId, manualText.trim() ? { text: manualText.trim(), word_level: wordLevel } : { word_level: wordLevel })
       setManualText('')
       invalidate()
     } catch (lyricsError) {
@@ -209,7 +65,7 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
             size="sm"
             onClick={async () => {
               try {
-                await api.startAnalysis(projectId)
+                await api.startAnalysis(taskId)
                 invalidate()
               } catch (analysisError) {
                 alert(errorMessage(analysisError))
@@ -228,7 +84,9 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
               <FieldRow label="节奏">{analysis.result.tempo_bpm ?? '—'} BPM</FieldRow>
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">尚未运行分析。</p>
+            <p className="text-sm text-muted-foreground">
+              尚未运行分析。纯音乐可直接在下方粘贴歌词跳过本阶段。
+            </p>
           )}
         </CardContent>
       </Card>
@@ -287,10 +145,10 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
                 </li>
               ))}
             </ul>
-            {workbench?.input?.main_audio_asset_id && (
+            {task?.reference_audio_asset_id && (
               <audio
                 controls
-                src={api.assetContentUrl(workbench.input.main_audio_asset_id)}
+                src={api.assetContentUrl(task.reference_audio_asset_id)}
                 className="w-full"
               />
             )}
@@ -304,7 +162,7 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
 
       {editing && (
         <EditLyricsModal
-          projectId={projectId}
+          taskId={taskId}
           revision={editing}
           onClose={() => setEditing(null)}
           onSaved={invalidate}
@@ -315,12 +173,12 @@ export function LyricsPanel({ projectId, onChanged }: PanelProps) {
 }
 
 function EditLyricsModal({
-  projectId,
+  taskId,
   revision,
   onClose,
   onSaved,
 }: {
-  projectId: string
+  taskId: string
   revision: LyricsRevision
   onClose: () => void
   onSaved: () => void
@@ -333,7 +191,7 @@ function EditLyricsModal({
         end_ms: revision.lines[index]?.end_ms ?? (index + 1) * 2000,
         text: line.trim(),
       }))
-      await api.reviseLyrics(projectId, revision.id, { text, lines })
+      await api.reviseLyrics(taskId, revision.id, { text, lines })
       onSaved()
       onClose()
     } catch (saveError) {

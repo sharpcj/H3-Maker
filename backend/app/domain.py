@@ -46,6 +46,18 @@ class ProjectStatus(str, enum.Enum):
     archived = "archived"
 
 
+class TaskStatus(str, enum.Enum):
+    """任务 = 一次视频制作；状态即生成流水线阶段（任务中心口径）。"""
+
+    audio_analysis = "audio_analysis"
+    shot_breakdown = "shot_breakdown"
+    video_generation = "video_generation"
+    video_composition = "video_composition"
+    subtitle_generation = "subtitle_generation"
+    publish = "publish"
+    completed = "completed"
+
+
 class RunStatus(str, enum.Enum):
     queued = "queued"
     running = "running"
@@ -81,20 +93,62 @@ class JobStatus(str, enum.Enum):
 
 
 class Project(Base):
+    """项目只是素材与任务的分组容器：没有状态，状态属于 Task。"""
+
     __tablename__ = "projects"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(200))
-    goal: Mapped[str] = mapped_column(Text, default="")
-    status: Mapped[str] = mapped_column(String(20), default=ProjectStatus.active.value)
+    description: Mapped[str] = mapped_column(Text, default="")
+    # 封面图（素材 ID，可为空时前端显示占位）
+    cover_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
     # 乐观锁：每次更新 +1，客户端必须带回读取时的 revision
     revision: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
-    runs: Mapped[list[WorkflowRun]] = relationship(
-        back_populates="project", cascade="all, delete-orphan", order_by="WorkflowRun.created_at"
+    tasks: Mapped[list["Task"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan", order_by="Task.created_at"
     )
+
+
+class Task(Base):
+    """视频制作任务：一个项目下可有多个任务；参数对齐 MiniMax H3 视频生成 V2 API。"""
+
+    __tablename__ = "tasks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    name: Mapped[str] = mapped_column(String(200))
+    # 流水线阶段（TaskStatus），由调度器/工作台推进
+    status: Mapped[str] = mapped_column(String(20), default=TaskStatus.audio_analysis.value, index=True)
+
+    # ---- MiniMax H3 生成参数（video-generation V2） ----
+    # 参考图（role=reference_image，≤9 张，存角色参考图 ID）
+    reference_image_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # 参考音频（role=reference_audio）
+    reference_audio_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
+    # 参考视频（role=reference_video，≤3 段）
+    reference_video_asset_ids: Mapped[list] = mapped_column(JSON, default=list)
+    # 提示词/创作要求（H3 要求 text 必填）
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    # 模型：MiniMax-H3 | MiniMax-H3-Max 等
+    model: Mapped[str] = mapped_column(String(50), default="MiniMax-H3")
+    # 分辨率档位：480P | 768P | 2K
+    resolution: Mapped[str] = mapped_column(String(10), default="768P")
+    # 宽高比：adaptive | 21:9 | 16:9 | 4:3 | 1:1 | 3:4 | 9:16
+    aspect_ratio: Mapped[str] = mapped_column(String(10), default="16:9")
+    # 单镜头时长（秒，4–15）
+    duration_seconds: Mapped[int] = mapped_column(Integer, default=10)
+    # 迭代步数（每镜头生成迭代次数）
+    iteration_steps: Mapped[int] = mapped_column(Integer, default=1)
+    # 水印（H3 watermark 参数）
+    watermark: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+    project: Mapped[Project] = relationship(back_populates="tasks")
 
 
 class WorkflowRun(Base):
@@ -103,7 +157,7 @@ class WorkflowRun(Base):
     __tablename__ = "workflow_runs"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True, index=True)
     kind: Mapped[str] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), default=RunStatus.queued.value)
     # 不可变输入快照（参数、配置快照）；M0 仅存简单 dict
@@ -112,7 +166,6 @@ class WorkflowRun(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    project: Mapped[Project] = relationship(back_populates="runs")
     steps: Mapped[list[StepRun]] = relationship(
         back_populates="run", cascade="all, delete-orphan", order_by="StepRun.seq"
     )
@@ -145,7 +198,7 @@ class Job(Base):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     kind: Mapped[str] = mapped_column(String(50), index=True)
-    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), nullable=True, index=True)
+    task_id: Mapped[str | None] = mapped_column(ForeignKey("tasks.id"), nullable=True, index=True)
     run_id: Mapped[str | None] = mapped_column(ForeignKey("workflow_runs.id"), nullable=True, index=True)
     status: Mapped[str] = mapped_column(String(20), default=JobStatus.queued.value, index=True)
     priority: Mapped[int] = mapped_column(Integer, default=0)
@@ -271,28 +324,11 @@ class ProviderConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
-class ProjectInput(Base):
-    """项目输入：角色、参考图、主音频与其他媒体，带版本。"""
-
-    __tablename__ = "project_inputs"
-
-    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
-    character_id: Mapped[str | None] = mapped_column(ForeignKey("characters.id"), nullable=True)
-    character_image_id: Mapped[str | None] = mapped_column(ForeignKey("character_images.id"), nullable=True)
-    main_audio_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
-    extra_asset_ids: Mapped[list] = mapped_column(JSON, default=list)
-    description: Mapped[str] = mapped_column(Text, default="")
-    revision: Mapped[int] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
-
-
 class AnalysisRevision(Base):
     __tablename__ = "analysis_revisions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     provider_config_snapshot: Mapped[dict] = mapped_column(JSON, default=dict)
     result: Mapped[dict] = mapped_column(JSON, default=dict)  # duration_ms/sections/mood/tempo
@@ -306,7 +342,7 @@ class LyricsRevision(Base):
     __tablename__ = "lyrics_revisions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     kind: Mapped[str] = mapped_column(String(20), default="manual")  # recognized | manual
     text: Mapped[str] = mapped_column(Text, default="")
     lines: Mapped[list] = mapped_column(JSON, default=list)  # [{start_ms,end_ms,text,word_times?}]
@@ -321,7 +357,7 @@ class StoryboardRevision(Base):
     __tablename__ = "storyboard_revisions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     status: Mapped[str] = mapped_column(String(20), default="draft")  # draft | confirmed
     based_on: Mapped[dict] = mapped_column(JSON, default=dict)  # 输入指纹快照
     note: Mapped[str] = mapped_column(Text, default="")
@@ -394,7 +430,7 @@ class CompositionRevision(Base):
     __tablename__ = "composition_revisions"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     timeline: Mapped[list] = mapped_column(JSON, default=list)
     # [{shot_output_id, start_ms, end_ms, volume?}]
     subtitle_style: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -408,7 +444,7 @@ class Render(Base):
     __tablename__ = "renders"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), index=True)
+    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id"), index=True)
     composition_revision_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     video_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)

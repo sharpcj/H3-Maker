@@ -25,7 +25,7 @@ class JobContext:
     job_id: str
     kind: str
     payload: dict
-    project_id: str | None
+    task_id: str | None
     attempt_no: int
     session_factory: Callable[[], Session]
     storage_root: Path

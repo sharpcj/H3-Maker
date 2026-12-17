@@ -12,7 +12,6 @@ import type {
   LyricsRevision,
   PlatformAccount,
   Project,
-  ProjectInput,
   ProjectPage,
   ProviderConfig,
   PublishRun,
@@ -20,7 +19,8 @@ import type {
   Run,
   RunAccepted,
   StoryboardRevision,
-  VideoTask,
+  Task,
+  TaskCreateInput,
 } from './types'
 
 const BASE = '/api/v1'
@@ -88,9 +88,10 @@ function qs(params: Record<string, string | number | undefined>): string {
 export const api = {
   health: () => request<Health>('/health'),
 
-  listProjects: (params: { page?: number; page_size?: number; status?: string } = {}) =>
+  // ---- 项目（素材与任务的分组容器，无状态） ----
+  listProjects: (params: { page?: number; page_size?: number } = {}) =>
     request<ProjectPage>(`/projects${qs(params)}`),
-  createProject: (body: { name: string; goal?: string }) =>
+  createProject: (body: { name: string; description?: string; cover_asset_id?: string | null }) =>
     request<Project>('/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
 
@@ -98,12 +99,23 @@ export const api = {
     request<RunAccepted>(`/projects/${projectId}/runs`, { method: 'POST', body: JSON.stringify(body) }),
   getRun: (runId: string) => request<Run>(`/runs/${runId}`),
 
-  listJobs: (params: { project_id?: string; status?: JobStatus; page?: number; page_size?: number } = {}) =>
+  // ---- 任务（视频制作，状态 = 生成流水线阶段） ----
+  listTasks: (params: { project_id?: string; status?: string } = {}) =>
+    request<{ items: Task[]; stages: string[] }>(`/tasks${qs(params)}`),
+  getTask: (taskId: string) => request<Task>(`/tasks/${taskId}`),
+  listProjectTasks: (projectId: string) =>
+    request<Task[]>(`/projects/${projectId}/tasks`),
+  createTask: (projectId: string, body: TaskCreateInput) =>
+    request<Task>(`/projects/${projectId}/tasks`, { method: 'POST', body: JSON.stringify(body) }),
+  patchTask: (taskId: string, body: Record<string, unknown>) =>
+    request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  cancelTask: (taskId: string) =>
+    request<{ ok: boolean; cancelled: number }>(`/tasks/${taskId}/cancel`, { method: 'POST' }),
+
+  listJobs: (params: { task_id?: string; status?: JobStatus; page?: number; page_size?: number } = {}) =>
     request<JobPage>(`/jobs${qs(params)}`),
   getJob: (jobId: string) => request<Job>(`/jobs/${jobId}`),
   cancelJob: (jobId: string) => request<Job>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
-  listVideoTasks: () =>
-    request<{ items: VideoTask[]; stages: string[] }>('/video-tasks'),
 
   // ---- M1 ----
   listCharacters: () => request<Character[]>('/characters'),
@@ -159,41 +171,28 @@ export const api = {
   retryImport: (id: string) =>
     request<{ import_job_id: string }>(`/imports/${id}/retry`, { method: 'POST' }),
 
-  // ---- M2 ----
-  getProjectInput: (projectId: string) =>
-    request<ProjectInput | null>(`/projects/${projectId}/input`),
-  saveProjectInput: (
-    projectId: string,
-    body: {
-      character_id?: string | null
-      character_image_id?: string | null
-      main_audio_asset_id?: string | null
-      extra_asset_ids?: string[]
-      description?: string
-    },
-  ) => request<ProjectInput>(`/projects/${projectId}/input`, { method: 'PUT', body: JSON.stringify(body) }),
-
-  startAnalysis: (projectId: string) =>
-    request<{ job_id: string }>(`/projects/${projectId}/analysis`, { method: 'POST' }),
-  listAnalysis: (projectId: string) =>
-    request<AnalysisRevision[]>(`/projects/${projectId}/analysis-revisions`),
-  startLyrics: (projectId: string, body: { text?: string; word_level?: boolean }) =>
-    request<{ job_id: string }>(`/projects/${projectId}/lyrics`, {
+  // ---- M2：分析 / 歌词 / 分镜（挂在任务下） ----
+  startAnalysis: (taskId: string) =>
+    request<{ job_id: string }>(`/tasks/${taskId}/analysis`, { method: 'POST' }),
+  listAnalysis: (taskId: string) =>
+    request<AnalysisRevision[]>(`/tasks/${taskId}/analysis-revisions`),
+  startLyrics: (taskId: string, body: { text?: string; word_level?: boolean }) =>
+    request<{ job_id: string }>(`/tasks/${taskId}/lyrics`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  listLyrics: (projectId: string) =>
-    request<LyricsRevision[]>(`/projects/${projectId}/lyrics-revisions`),
-  reviseLyrics: (projectId: string, revisionId: string, body: { text?: string; lines?: unknown[] }) =>
-    request<{ id: string }>(`/projects/${projectId}/lyrics-revisions/${revisionId}/revise`, {
+  listLyrics: (taskId: string) =>
+    request<LyricsRevision[]>(`/tasks/${taskId}/lyrics-revisions`),
+  reviseLyrics: (taskId: string, revisionId: string, body: { text?: string; lines?: unknown[] }) =>
+    request<{ id: string }>(`/tasks/${taskId}/lyrics-revisions/${revisionId}/revise`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
-  startStoryboard: (projectId: string) =>
-    request<{ job_id: string }>(`/projects/${projectId}/storyboard`, { method: 'POST' }),
-  listStoryboards: (projectId: string) =>
-    request<StoryboardRevision[]>(`/projects/${projectId}/storyboard-revisions`),
+  startStoryboard: (taskId: string) =>
+    request<{ job_id: string }>(`/tasks/${taskId}/storyboard`, { method: 'POST' }),
+  listStoryboards: (taskId: string) =>
+    request<StoryboardRevision[]>(`/tasks/${taskId}/storyboard-revisions`),
   patchStoryboard: (revisionId: string, body: { revision: number; status?: string }) =>
     request<{ id: string; status: string }>(`/storyboard-revisions/${revisionId}`, {
       method: 'PATCH',
@@ -213,22 +212,22 @@ export const api = {
       body: JSON.stringify({ final_request: finalRequest }),
     }),
 
-  // ---- M3 ----
-  getComposition: (projectId: string) =>
-    request<CompositionRevision | null>(`/projects/${projectId}/composition`),
+  // ---- M3：合成 / 渲染 / 检查（挂在任务下） ----
+  getComposition: (taskId: string) =>
+    request<CompositionRevision | null>(`/tasks/${taskId}/composition`),
   saveComposition: (
-    projectId: string,
+    taskId: string,
     body: { timeline: unknown[]; subtitle_style: Record<string, unknown>; output_spec: Record<string, unknown> },
-  ) => request<CompositionRevision>(`/projects/${projectId}/composition-revisions`, {
+  ) => request<CompositionRevision>(`/tasks/${taskId}/composition-revisions`, {
     method: 'POST',
     body: JSON.stringify(body),
   }),
-  createRender: (projectId: string, body: { composition_revision_id: string; preview?: boolean }) =>
-    request<{ render_id: string; job_id: string }>(`/projects/${projectId}/renders`, {
+  createRender: (taskId: string, body: { composition_revision_id: string; preview?: boolean }) =>
+    request<{ render_id: string; job_id: string }>(`/tasks/${taskId}/renders`, {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  listRenders: (projectId: string) => request<Render[]>(`/projects/${projectId}/renders`),
+  listRenders: (taskId: string) => request<Render[]>(`/tasks/${taskId}/renders`),
   startAutoCheck: (renderId: string) =>
     request<{ job_id: string }>(`/renders/${renderId}/checks`, { method: 'POST' }),
   listChecks: (renderId: string) => request<CheckReport[]>(`/renders/${renderId}/check-reports`),

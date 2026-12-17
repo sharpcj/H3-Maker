@@ -10,11 +10,61 @@ export interface PageMeta {
 export interface Project {
   id: string
   name: string
-  goal: string
-  status: 'active' | 'archived'
+  description: string
+  cover_asset_id: string | null
   revision: number
   created_at: string
   updated_at: string
+}
+
+// ---------- 任务（视频制作） ----------
+
+export type TaskStage =
+  | 'audio_analysis'
+  | 'shot_breakdown'
+  | 'video_generation'
+  | 'video_composition'
+  | 'subtitle_generation'
+  | 'publish'
+  | 'completed'
+
+export interface Task {
+  id: string
+  project_id: string
+  name: string
+  status: TaskStage
+  reference_image_ids: string[]
+  reference_audio_asset_id: string | null
+  reference_video_asset_ids: string[]
+  prompt: string
+  model: string
+  resolution: string
+  aspect_ratio: string
+  duration_seconds: number
+  iteration_steps: number
+  watermark: boolean
+  created_at: string
+  updated_at: string
+  // 列表接口附带
+  project_name?: string
+  shots?: number
+  selected?: number
+  render_status?: string
+  render_error?: string | null
+}
+
+export interface TaskCreateInput {
+  name: string
+  reference_image_ids?: string[]
+  reference_audio_asset_id?: string | null
+  reference_video_asset_ids?: string[]
+  prompt?: string
+  model?: string
+  resolution?: string
+  aspect_ratio?: string
+  duration_seconds?: number
+  iteration_steps?: number
+  watermark?: boolean
 }
 
 export interface ProjectPage {
@@ -34,7 +84,7 @@ export type JobStatus =
 export interface Job {
   id: string
   kind: string
-  project_id: string | null
+  task_id: string | null
   run_id: string | null
   status: JobStatus
   attempt: number
@@ -63,7 +113,7 @@ export interface StepRun {
 
 export interface Run {
   id: string
-  project_id: string
+  task_id: string | null
   kind: string
   status: string
   input_snapshot: Record<string, unknown>
@@ -99,29 +149,6 @@ export interface CharacterImageGroup {
   id: string
   name: string
   created_at: string
-}
-
-// ---------- 视频生成任务（任务中心） ----------
-
-export type VideoTaskStage =
-  | 'audio_analysis'
-  | 'shot_breakdown'
-  | 'video_generation'
-  | 'video_composition'
-  | 'subtitle_generation'
-  | 'publish'
-  | 'completed'
-
-export interface VideoTask {
-  project_id: string
-  project_name: string
-  project_status: string
-  stage: VideoTaskStage
-  updated_at: string
-  shots?: number
-  selected?: number
-  render_status?: string
-  render_error?: string | null
 }
 
 export interface CharacterImage {
@@ -183,19 +210,7 @@ export interface ImportRecord {
   created_at: string
 }
 
-// ---------- M2：输入 / 分析 / 歌词 / 分镜 ----------
-
-export interface ProjectInput {
-  id: string
-  project_id: string
-  character_id: string | null
-  character_image_id: string | null
-  main_audio_asset_id: string | null
-  extra_asset_ids: string[]
-  description: string
-  revision: number
-  created_at: string
-}
+// ---------- M2：分析 / 歌词 / 分镜 ----------
 
 export interface AnalysisRevision {
   id: string
@@ -278,7 +293,7 @@ export interface TimelineSegment {
 
 export interface CompositionRevision {
   id: string
-  project_id: string
+  task_id: string
   timeline: TimelineSegment[]
   subtitle_style: Record<string, unknown>
   output_spec: Record<string, unknown>

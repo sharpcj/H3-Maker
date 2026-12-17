@@ -10,15 +10,10 @@ from .. import schemas, services
 from ..config import Settings
 from ..db import Database
 from ..domain import (
-    AnalysisRevision,
     Job,
     JobStatus,
-    LyricsRevision,
     Project,
-    PublishRun,
-    Render,
-    ShotOutput,
-    StoryboardRevision,
+    Task,
     WorkflowRun,
 )
 from ..jobs_registry import registered_kinds
@@ -75,9 +70,8 @@ def list_projects(
     session: Session = SessionDep,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
-    status: str | None = None,
 ):
-    result = services.list_projects(session, page, page_size, status)
+    result = services.list_projects(session, page, page_size)
     return schemas.ProjectPage(
         items=[_project_out(p) for p in result.items],
         meta=schemas.PageMeta(total=result.total, page=page, page_size=page_size),
@@ -86,7 +80,7 @@ def list_projects(
 
 @router.post("/projects", response_model=schemas.ProjectOut, status_code=201, tags=["projects"])
 def create_project(body: schemas.ProjectCreate, session: Session = SessionDep):
-    project = services.create_project(session, body.name, body.goal)
+    project = services.create_project(session, body.name, body.description, body.cover_asset_id)
     return _project_out(project)
 
 
@@ -100,7 +94,8 @@ def update_project(project_id: str, body: schemas.ProjectUpdate, session: Sessio
     project = services.get_project_or_404(session, project_id)
     updated = services.update_project(
         session, project,
-        revision=body.revision, name=body.name, goal=body.goal, status=body.status,
+        revision=body.revision, name=body.name, description=body.description,
+        cover_asset_id=body.cover_asset_id,
     )
     return _project_out(updated)
 
@@ -115,9 +110,9 @@ def update_project(project_id: str, body: schemas.ProjectUpdate, session: Sessio
     tags=["projects"],
 )
 def submit_run(project_id: str, body: schemas.RunSubmit, session: Session = SessionDep):
-    """提交一次运行（M0 仅支持 mock_generation）。同一事务内创建 run 与 job。"""
-    project = services.get_project_or_404(session, project_id)
-    run, job = services.submit_run(session, project, body.kind, body.input)
+    """提交一次运行（M0 骨架仅支持 mock_generation）。同一事务内创建 run 与 job。"""
+    services.get_project_or_404(session, project_id)
+    run, job = services.submit_run(session, None, body.kind, body.input)
     return schemas.RunAccepted(run_id=run.id, job_id=job.id, status=job.status)
 
 
@@ -128,7 +123,7 @@ def get_run(run_id: str, session: Session = SessionDep):
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "运行不存在"})
     return schemas.RunOut(
         id=run.id,
-        project_id=run.project_id,
+        task_id=run.task_id,
         kind=run.kind,
         status=run.status,
         input_snapshot=run.input_snapshot,
@@ -151,14 +146,14 @@ def get_run(run_id: str, session: Session = SessionDep):
 @router.get("/jobs", response_model=schemas.JobPage, tags=["jobs"])
 def list_jobs(
     session: Session = SessionDep,
-    project_id: str | None = None,
+    task_id: str | None = None,
     status: str | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ):
     stmt = select(Job).order_by(Job.created_at.desc())
-    if project_id:
-        stmt = stmt.where(Job.project_id == project_id)
+    if task_id:
+        stmt = stmt.where(Job.task_id == task_id)
     if status:
         if status not in {s.value for s in JobStatus}:
             raise HTTPException(status_code=422, detail={"code": "invalid_status", "message": "无效的任务状态"})
@@ -186,115 +181,115 @@ def cancel_job(job_id: str, session: Session = SessionDep):
     return _job_out(services.cancel_job(session, job))
 
 
-# ---------- 视频生成任务（任务中心视图） ----------
+# ---------- 任务（视频制作任务 = 任务中心视图） ----------
 
-# 任务 = 视频生成；状态 = 生成流水线的各个阶段
-VIDEO_TASK_STAGES = [
-    "audio_analysis",
-    "shot_breakdown",
-    "video_generation",
-    "video_composition",
-    "subtitle_generation",
-    "publish",
-    "completed",
-]
+# 任务状态 = 生成流水线的各个阶段
+TASK_STAGES = [s.value for s in services.TaskStatus]
 
 
-def _video_task_stage(session: Session, project_id: str) -> tuple[str, dict]:
-    """从持久化产物派生视频生成任务的当前阶段（第一个未完成的阶段）。"""
-    analysis = session.scalar(
-        select(AnalysisRevision)
-        .where(AnalysisRevision.project_id == project_id)
-        .order_by(AnalysisRevision.created_at.desc())
-        .limit(1)
-    )
-    lyrics = session.scalar(
-        select(LyricsRevision)
-        .where(LyricsRevision.project_id == project_id)
-        .limit(1)
-    )
-    # 歌曲分析可跳过（如纯音乐直接贴歌词）：已有歌词或分镜即视为已过该阶段
-    if analysis is None and lyrics is None:
-        return "audio_analysis", {}
-
-    storyboard = session.scalar(
-        select(StoryboardRevision)
-        .where(StoryboardRevision.project_id == project_id)
-        .order_by(StoryboardRevision.created_at.desc())
-        .limit(1)
-    )
-    if storyboard is None:
-        return "shot_breakdown", {}
-
-    shots = list(storyboard.shots)
-    outputs_by_shot: dict[str, list] = {}
-    shot_ids = [shot.id for shot in shots]
-    if shot_ids:
-        for output in session.execute(
-            select(ShotOutput).where(ShotOutput.shot_id.in_(shot_ids))
-        ).scalars():
-            outputs_by_shot.setdefault(output.shot_id, []).append(output)
-    selected = sum(
-        1 for shot in shots
-        if any(output.is_selected for output in outputs_by_shot.get(shot.id, []))
-    )
-    if not shots or selected < len(shots):
-        return "video_generation", {"shots": len(shots), "selected": selected}
-
-    render = session.scalar(
-        select(Render)
-        .where(Render.project_id == project_id)
-        .order_by(Render.created_at.desc())
-        .limit(1)
-    )
-    detail: dict = {"shots": len(shots), "selected": selected}
-    if render is None:
-        return "video_composition", detail
-    detail["render_status"] = render.status
-    detail["render_error"] = render.error
-    phases = render.phases or {}
-
-    if render.status == "succeeded":
-        if phases.get("subtitles") not in ("succeeded", "skipped"):
-            return "subtitle_generation", detail
-        published = session.scalar(
-            select(PublishRun)
-            .join(Render, PublishRun.render_id == Render.id)
-            .where(Render.project_id == project_id, PublishRun.status == "succeeded")
-            .limit(1)
-        )
-        return ("completed" if published is not None else "publish"), detail
-
-    if render.status in ("queued", "running"):
-        stage = "subtitle_generation" if phases.get("composition") == "succeeded" else "video_composition"
-        return stage, detail
-
-    # failed / cancelled：按阶段标记回退到已到达的阶段
-    if phases.get("subtitles") == "succeeded":
-        return "publish", detail
-    if phases.get("composition") == "succeeded":
-        return "subtitle_generation", detail
-    return "video_composition", detail
+def _task_out(task, project_name: str | None = None, detail: dict | None = None) -> dict:
+    out = {
+        "id": task.id,
+        "project_id": task.project_id,
+        "name": task.name,
+        "status": task.status,
+        "reference_image_ids": task.reference_image_ids,
+        "reference_audio_asset_id": task.reference_audio_asset_id,
+        "reference_video_asset_ids": task.reference_video_asset_ids,
+        "prompt": task.prompt,
+        "model": task.model,
+        "resolution": task.resolution,
+        "aspect_ratio": task.aspect_ratio,
+        "duration_seconds": task.duration_seconds,
+        "iteration_steps": task.iteration_steps,
+        "watermark": task.watermark,
+        "created_at": task.created_at,
+        "updated_at": task.updated_at,
+    }
+    if project_name is not None:
+        out["project_name"] = project_name
+    if detail:
+        out.update(detail)
+    return out
 
 
-@router.get("/video-tasks", tags=["system"])
-def list_video_tasks(session: Session = SessionDep):
-    """任务中心：每个项目一条视频生成任务，状态为生成流水线阶段。"""
-    projects = session.execute(select(Project).order_by(Project.created_at.desc())).scalars().all()
+@router.post("/projects/{project_id}/tasks", status_code=201, tags=["tasks"])
+def create_task(project_id: str, body: schemas.TaskCreate, session: Session = SessionDep):
+    """项目下新建视频制作任务。"""
+    project = services.get_project_or_404(session, project_id)
+    task = services.create_task(session, project, body)
+    return _task_out(task, project.name)
+
+
+@router.get("/projects/{project_id}/tasks", tags=["tasks"])
+def list_project_tasks(project_id: str, session: Session = SessionDep):
+    services.get_project_or_404(session, project_id)
+    rows = session.execute(
+        select(Task).where(Task.project_id == project_id).order_by(Task.created_at.desc())
+    ).scalars().all()
+    return [_task_out(t) for t in rows]
+
+
+@router.get("/tasks", tags=["tasks"])
+def list_tasks(
+    session: Session = SessionDep,
+    project_id: str | None = None,
+    status: str | None = None,
+):
+    """任务中心：全部视频制作任务，状态为流水线阶段。"""
+    stmt = select(Task).order_by(Task.created_at.desc())
+    if project_id:
+        stmt = stmt.where(Task.project_id == project_id)
+    if status:
+        if status not in {s.value for s in services.TaskStatus}:
+            raise HTTPException(status_code=422, detail={"code": "invalid_status", "message": "无效的任务状态"})
+        stmt = stmt.where(Task.status == status)
+    rows = session.execute(stmt).scalars().all()
+    projects = {p.id: p for p in session.execute(select(Project)).scalars()}
     items = []
-    for project in projects:
-        stage, detail = _video_task_stage(session, project.id)
+    for task in rows:
+        project = projects.get(task.project_id)
+        _stage, detail = services.task_stage_detail(session, task.id)
         items.append(
-            {
-                "project_id": project.id,
-                "project_name": project.name,
-                "project_status": project.status,
-                "stage": stage,
-                "updated_at": project.updated_at,
-                **detail,
-            }
+            _task_out(task, project_name=project.name if project else None, detail=detail)
         )
-    return {"items": items, "stages": VIDEO_TASK_STAGES}
+    return {"items": items, "stages": TASK_STAGES}
+
+
+@router.get("/tasks/{task_id}", tags=["tasks"])
+def get_task(task_id: str, session: Session = SessionDep):
+    task = services.get_task_or_404(session, task_id)
+    project = session.get(Project, task.project_id)
+    return _task_out(task, project.name if project else None)
+
+
+@router.patch("/tasks/{task_id}", tags=["tasks"])
+def update_task(task_id: str, body: schemas.TaskUpdate, session: Session = SessionDep):
+    task = services.get_task_or_404(session, task_id)
+    for field in body.model_fields:
+        value = getattr(body, field)
+        if value is not None:
+            setattr(task, field, value)
+    session.flush()
+    project = session.get(Project, task.project_id)
+    return _task_out(task, project.name if project else None)
+
+
+@router.post("/tasks/{task_id}/cancel", status_code=202, tags=["tasks"])
+def cancel_task(task_id: str, session: Session = SessionDep):
+    """取消任务下所有未终态的底层任务。"""
+    services.get_task_or_404(session, task_id)
+    jobs = session.execute(
+        select(Job).where(
+            Job.task_id == task_id,
+            Job.status.in_(
+                [JobStatus.queued.value, JobStatus.running.value, JobStatus.waiting_external.value]
+            ),
+        )
+    ).scalars().all()
+    for job in jobs:
+        services.cancel_job(session, job)
+    return {"ok": True, "cancelled": len(jobs)}
 
 
 # ---------- 序列化 ----------
@@ -302,14 +297,14 @@ def list_video_tasks(session: Session = SessionDep):
 
 def _project_out(p) -> schemas.ProjectOut:
     return schemas.ProjectOut(
-        id=p.id, name=p.name, goal=p.goal, status=p.status,
+        id=p.id, name=p.name, description=p.description, cover_asset_id=p.cover_asset_id,
         revision=p.revision, created_at=p.created_at, updated_at=p.updated_at,
     )
 
 
 def _job_out(j: Job) -> schemas.JobOut:
     return schemas.JobOut(
-        id=j.id, kind=j.kind, project_id=j.project_id, run_id=j.run_id,
+        id=j.id, kind=j.kind, task_id=j.task_id, run_id=j.run_id,
         status=j.status, attempt=j.attempt, cancel_requested=j.cancel_requested,
         error=j.error, created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at,
     )

@@ -17,8 +17,9 @@ def test_create_and_get_project(client, project_id):
     assert response.status_code == 200
     body = response.json()
     assert body["name"] == "测试项目"
+    assert body["description"] == "测试"
     assert body["revision"] == 1
-    assert body["status"] == "active"
+    assert "status" not in body  # 项目没有状态，状态属于任务
 
 
 def test_list_projects_pagination(client, project_id):
@@ -58,7 +59,7 @@ def test_submit_run_returns_202(client, project_id):
     assert body["status"] == "queued"
 
     job = client.get(f"/api/v1/jobs/{body['job_id']}").json()
-    assert job["project_id"] == project_id
+    assert job["task_id"] is None  # M0 骨架运行不挂任务
     assert job["run_id"] == body["run_id"]
 
     run = client.get(f"/api/v1/runs/{body['run_id']}").json()
@@ -66,11 +67,32 @@ def test_submit_run_returns_202(client, project_id):
     assert len(run["steps"]) == 1
 
 
-def test_submit_run_archived_project_blocked(client, project_id):
-    client.patch(f"/api/v1/projects/{project_id}", json={"revision": 1, "status": "archived"})
-    response = client.post(f"/api/v1/projects/{project_id}/runs", json={"kind": "mock_generation"})
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "project_not_active"
+def test_create_task_under_project(client, project_id):
+    response = client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        json={
+            "name": "夏日单曲 MV",
+            "reference_image_ids": [],
+            "prompt": "夜晚城市霓虹",
+            "model": "MiniMax-H3",
+            "resolution": "768P",
+            "aspect_ratio": "16:9",
+            "duration_seconds": 10,
+            "iteration_steps": 2,
+        },
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["project_id"] == project_id
+    assert body["status"] == "audio_analysis"
+    assert body["iteration_steps"] == 2
+    assert body["project_name"] == "测试项目"
+
+    listed = client.get(f"/api/v1/projects/{project_id}/tasks").json()
+    assert len(listed) == 1
+    center = client.get("/api/v1/tasks").json()
+    assert center["items"][0]["id"] == body["id"]
+    assert center["stages"][0] == "audio_analysis"
 
 
 def test_cancel_queued_job(client, project_id):

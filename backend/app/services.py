@@ -15,13 +15,20 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .domain import (
+    AnalysisRevision,
     Job,
     JobStatus,
+    LyricsRevision,
     Project,
-    ProjectStatus,
+    PublishRun,
+    Render,
+    ShotOutput,
+    StoryboardRevision,
     RunStatus,
     StepRun,
     StepStatus,
+    Task,
+    TaskStatus,
     WorkflowRun,
 )
 
@@ -48,17 +55,17 @@ def paginate_query(session: Session, stmt, page: int, page_size: int) -> tuple[l
 # ---------- 项目 ----------
 
 
-def create_project(session: Session, name: str, goal: str = "") -> Project:
-    project = Project(name=name.strip(), goal=goal.strip())
+def create_project(
+    session: Session, name: str, description: str = "", cover_asset_id: str | None = None
+) -> Project:
+    project = Project(name=name.strip(), description=description.strip(), cover_asset_id=cover_asset_id)
     session.add(project)
     session.flush()
     return project
 
 
-def list_projects(session: Session, page: int, page_size: int, status: str | None) -> Page:
+def list_projects(session: Session, page: int, page_size: int) -> Page:
     stmt = select(Project).order_by(Project.created_at.desc())
-    if status:
-        stmt = stmt.where(Project.status == status)
     items, total = paginate_query(session, stmt, page, page_size)
     return Page(items=items, total=total, page=page, page_size=page_size)
 
@@ -76,12 +83,10 @@ def update_project(
     *,
     revision: int,
     name: str | None = None,
-    goal: str | None = None,
-    status: str | None = None,
+    description: str | None = None,
+    cover_asset_id: str | None = None,
 ) -> Project:
     """乐观锁更新：revision 不匹配时拒绝，避免多窗口覆盖。"""
-    if status is not None and status not in {s.value for s in ProjectStatus}:
-        raise HTTPException(status_code=422, detail={"code": "invalid_status", "message": "无效的项目状态"})
     from sqlalchemy import update as sa_update
 
     result = session.execute(
@@ -89,8 +94,8 @@ def update_project(
         .where(Project.id == project.id, Project.revision == revision)
         .values(
             name=name.strip() if name is not None else Project.name,
-            goal=goal.strip() if goal is not None else Project.goal,
-            status=status if status is not None else Project.status,
+            description=description.strip() if description is not None else Project.description,
+            cover_asset_id=cover_asset_id if cover_asset_id is not None else Project.cover_asset_id,
             revision=Project.revision + 1,
         )
     )
@@ -106,18 +111,136 @@ def update_project(
     return session.get(Project, project.id)
 
 
+# ---------- 任务 ----------
+
+
+def create_task(session: Session, project: Project, body) -> Task:
+    task = Task(
+        project_id=project.id,
+        name=body.name.strip(),
+        status=TaskStatus.audio_analysis.value,
+        reference_image_ids=body.reference_image_ids or [],
+        reference_audio_asset_id=body.reference_audio_asset_id,
+        reference_video_asset_ids=body.reference_video_asset_ids or [],
+        prompt=body.prompt or "",
+        model=body.model,
+        resolution=body.resolution,
+        aspect_ratio=body.aspect_ratio,
+        duration_seconds=body.duration_seconds,
+        iteration_steps=body.iteration_steps,
+        watermark=body.watermark,
+    )
+    session.add(task)
+    session.flush()
+    return task
+
+
+def get_task_or_404(session: Session, task_id: str) -> Task:
+    task = session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "任务不存在"})
+    return task
+
+
+def task_stage_detail(session: Session, task_id: str) -> tuple[str, dict]:
+    """从持久化产物派生任务当前流水线阶段与明细（第一个未完成阶段）。"""
+    analysis = session.scalar(
+        select(AnalysisRevision)
+        .where(AnalysisRevision.task_id == task_id)
+        .order_by(AnalysisRevision.created_at.desc())
+        .limit(1)
+    )
+    lyrics = session.scalar(
+        select(LyricsRevision)
+        .where(LyricsRevision.task_id == task_id)
+        .order_by(LyricsRevision.created_at.desc())
+        .limit(1)
+    )
+    # 歌曲分析可跳过（纯音乐直接贴歌词）：已有歌词即视为过该阶段
+    if analysis is None and lyrics is None:
+        return TaskStatus.audio_analysis.value, {}
+
+    storyboard = session.scalar(
+        select(StoryboardRevision)
+        .where(StoryboardRevision.task_id == task_id)
+        .order_by(StoryboardRevision.created_at.desc())
+        .limit(1)
+    )
+    if storyboard is None:
+        return TaskStatus.shot_breakdown.value, {}
+
+    shots = list(storyboard.shots)
+    shot_ids = [shot.id for shot in shots]
+    outputs_by_shot: dict[str, list] = {}
+    if shot_ids:
+        for output in session.execute(
+            select(ShotOutput).where(ShotOutput.shot_id.in_(shot_ids))
+        ).scalars():
+            outputs_by_shot.setdefault(output.shot_id, []).append(output)
+    selected = sum(
+        1 for shot in shots if any(output.is_selected for output in outputs_by_shot.get(shot.id, []))
+    )
+    detail: dict = {"shots": len(shots), "selected": selected}
+    if not shots or selected < len(shots):
+        return TaskStatus.video_generation.value, detail
+
+    render = session.scalar(
+        select(Render)
+        .where(Render.task_id == task_id)
+        .order_by(Render.created_at.desc())
+        .limit(1)
+    )
+    if render is None:
+        return TaskStatus.video_composition.value, detail
+    detail["render_status"] = render.status
+    detail["render_error"] = render.error
+    phases = render.phases or {}
+
+    if render.status == "succeeded":
+        if phases.get("subtitles") not in ("succeeded", "skipped"):
+            return TaskStatus.subtitle_generation.value, detail
+        published = session.scalar(
+            select(PublishRun)
+            .join(Render, PublishRun.render_id == Render.id)
+            .where(Render.task_id == task_id, PublishRun.status == "succeeded")
+            .limit(1)
+        )
+        return (TaskStatus.completed.value if published is not None else TaskStatus.publish.value), detail
+
+    if render.status in ("queued", "running"):
+        stage = (
+            TaskStatus.subtitle_generation.value
+            if phases.get("composition") == "succeeded"
+            else TaskStatus.video_composition.value
+        )
+        return stage, detail
+
+    # failed / cancelled：按阶段标记回退到已到达的阶段
+    if phases.get("subtitles") == "succeeded":
+        return TaskStatus.publish.value, detail
+    if phases.get("composition") == "succeeded":
+        return TaskStatus.subtitle_generation.value, detail
+    return TaskStatus.video_composition.value, detail
+
+
+def refresh_task_status(session: Session, task_id: str | None) -> None:
+    """把派生阶段写回 task.status（处理器完成、工作台变更后调用）。"""
+    if task_id is None:
+        return
+    task = session.get(Task, task_id)
+    if task is None:
+        return
+    stage, _detail = task_stage_detail(session, task_id)
+    task.status = stage
+
+
 # ---------- 运行提交 ----------
 
 
-def submit_run(session: Session, project: Project, kind: str, input_snapshot: dict) -> tuple[WorkflowRun, Job]:
+def submit_run(session: Session, task: Task | None, kind: str, input_snapshot: dict) -> tuple[WorkflowRun, Job]:
     """同一事务内创建 WorkflowRun + StepRun + Job（技术方案 7.2）。"""
     from .jobs_registry import get_handler
 
-    if project.status != ProjectStatus.active.value:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "project_not_active", "message": "项目已归档，不能提交新的运行"},
-        )
     # 提交前校验处理器已注册，避免产生无法执行的任务
     try:
         get_handler(kind)
@@ -127,7 +250,7 @@ def submit_run(session: Session, project: Project, kind: str, input_snapshot: di
             detail={"code": "unknown_job_kind", "message": f"未注册的任务类型: {kind}"},
         ) from None
 
-    run = WorkflowRun(project_id=project.id, kind=kind, status=RunStatus.queued.value, input_snapshot=input_snapshot)
+    run = WorkflowRun(task_id=task.id if task else None, kind=kind, status=RunStatus.queued.value, input_snapshot=input_snapshot)
     session.add(run)
     session.flush()  # 取得 run.id
 
@@ -143,7 +266,7 @@ def submit_run(session: Session, project: Project, kind: str, input_snapshot: di
 
     job = Job(
         kind=kind,
-        project_id=project.id,
+        task_id=task.id if task else None,
         run_id=run.id,
         status=JobStatus.queued.value,
         payload=input_snapshot,

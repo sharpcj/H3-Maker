@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClapperboardIcon,
 } from 'lucide-react'
 
-import { errorMessage, useCancelJob, useProjectJobs, useVideoTasks } from '@/api/hooks'
-import { isJobActive, type VideoTaskStage } from '@/api/types'
+import { errorMessage, useCancelJob, useTaskJobs, useTasks } from '@/api/hooks'
+import { isJobActive, type TaskStage } from '@/api/types'
 import {
   EmptyState,
   PageHeader,
+  StageTrack,
   StatusBadge,
   jobKindLabel,
 } from '@/components/common'
@@ -26,85 +26,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { cn, formatTime, shortId } from '@/lib/utils'
-
-// 任务 = 视频生成；状态 = 生成流水线阶段
-export const VIDEO_STAGE_ORDER: VideoTaskStage[] = [
-  'audio_analysis',
-  'shot_breakdown',
-  'video_generation',
-  'video_composition',
-  'subtitle_generation',
-  'publish',
-  'completed',
-]
-
-export const VIDEO_STAGE_LABELS: Record<VideoTaskStage, string> = {
-  audio_analysis: '音频分析',
-  shot_breakdown: '镜头拆解',
-  video_generation: '生成视频',
-  video_composition: '视频合成',
-  subtitle_generation: '字幕生成',
-  publish: '发布',
-  completed: '完成',
-}
-
-function StageTrack({
-  stage,
-  shots,
-  selected,
-}: {
-  stage: VideoTaskStage
-  shots?: number
-  selected?: number
-}) {
-  const current = VIDEO_STAGE_ORDER.indexOf(stage)
-  return (
-    <ol className="flex flex-wrap items-center gap-y-1.5">
-      {VIDEO_STAGE_ORDER.map((s, i) => {
-        const done = i < current
-        const active = i === current
-        const label =
-          s === 'video_generation' && shots != null
-            ? `${VIDEO_STAGE_LABELS[s]} ${selected ?? 0}/${shots}`
-            : VIDEO_STAGE_LABELS[s]
-        return (
-          <li key={s} className="flex items-center">
-            {i > 0 && (
-              <span
-                className={cn(
-                  'mx-1 h-px w-3 sm:w-5',
-                  done || active ? 'bg-indigo-300' : 'bg-slate-200',
-                )}
-              />
-            )}
-            <span
-              className={cn(
-                'flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs',
-                done && 'bg-indigo-50 text-indigo-600',
-                active && 'bg-indigo-600 font-medium text-white shadow-sm',
-                !done && !active && 'bg-slate-100 text-slate-400',
-              )}
-            >
-              {done && <CheckIcon className="size-3" />}
-              {label}
-            </span>
-          </li>
-        )
-      })}
-    </ol>
-  )
-}
+import { formatTime, shortId } from '@/lib/utils'
 
 export function JobsPage() {
-  const { data, isLoading, error } = useVideoTasks()
+  const { data, isLoading, error } = useTasks()
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
   return (
     <div className="flex flex-col gap-5">
       <PageHeader
         title="任务中心"
-        description="每个项目一条视频生成任务，状态为生成流水线的当前阶段；展开可查看底层任务明细。"
+        description="每个视频制作任务一条生成流水线；展开可查看底层任务明细。"
       />
 
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
@@ -120,22 +52,31 @@ export function JobsPage() {
       {data && data.items.length === 0 && (
         <EmptyState
           icon={<ClapperboardIcon className="size-5" />}
-          title="还没有视频生成任务"
-          description="创建项目并完善输入后，这里会显示每个项目的生成进度。"
+          title="还没有视频制作任务"
+          description="在项目下新建视频制作任务后，这里会显示每个任务的生成进度。"
         />
       )}
 
       {data && data.items.length > 0 && (
         <div className="flex flex-col gap-3">
           {data.items.map((task) => (
-            <Card key={task.project_id} className="p-4">
+            <Card key={task.id} className="p-4">
               <div className="flex flex-wrap items-center gap-2">
                 <Link
-                  to={`/projects/${task.project_id}`}
+                  to={`/tasks/${task.id}`}
                   className="min-w-0 truncate text-sm font-semibold hover:text-indigo-700 hover:underline"
                 >
-                  {task.project_name}
+                  {task.name}
                 </Link>
+                <span className="text-xs text-muted-foreground">
+                  项目：
+                  <Link
+                    to={`/projects/${task.project_id}`}
+                    className="hover:text-indigo-600 hover:underline"
+                  >
+                    {task.project_name ?? '—'}
+                  </Link>
+                </span>
                 <span className="ml-auto text-xs text-muted-foreground">
                   {formatTime(task.updated_at)}
                 </span>
@@ -144,10 +85,10 @@ export function JobsPage() {
                   size="sm"
                   className="h-7 px-2 text-slate-500"
                   onClick={() =>
-                    setExpandedId((prev) => (prev === task.project_id ? null : task.project_id))
+                    setExpandedId((prev) => (prev === task.id ? null : task.id))
                   }
                 >
-                  {expandedId === task.project_id ? (
+                  {expandedId === task.id ? (
                     <ChevronDownIcon className="size-4" />
                   ) : (
                     <ChevronRightIcon className="size-4" />
@@ -158,7 +99,7 @@ export function JobsPage() {
 
               <div className="mt-3">
                 <StageTrack
-                  stage={task.stage}
+                  stage={task.status as TaskStage}
                   shots={task.shots}
                   selected={task.selected}
                 />
@@ -170,9 +111,7 @@ export function JobsPage() {
                 </p>
               )}
 
-              {expandedId === task.project_id && (
-                <ProjectJobs projectId={task.project_id} />
-              )}
+              {expandedId === task.id && <TaskJobs taskId={task.id} />}
             </Card>
           ))}
         </div>
@@ -181,8 +120,8 @@ export function JobsPage() {
   )
 }
 
-function ProjectJobs({ projectId }: { projectId: string }) {
-  const { data, isLoading, error } = useProjectJobs(projectId)
+function TaskJobs({ taskId }: { taskId: string }) {
+  const { data, isLoading, error } = useTaskJobs(taskId)
   const cancelJob = useCancelJob()
 
   return (
@@ -190,7 +129,7 @@ function ProjectJobs({ projectId }: { projectId: string }) {
       {error && <p className="py-2 text-sm text-red-600">{errorMessage(error)}</p>}
       {isLoading && <Skeleton className="h-16 rounded-lg" />}
       {data && data.items.length === 0 && (
-        <p className="py-2 text-sm text-muted-foreground">该项目暂无底层任务。</p>
+        <p className="py-2 text-sm text-muted-foreground">该任务暂无底层任务。</p>
       )}
       {data && data.items.length > 0 && (
         <Table>

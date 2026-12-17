@@ -18,13 +18,8 @@ def _remote_handler(ctx) -> dict:
 
 def _submit(app, kind="mock_generation", payload=None):
     with app.state.db.session() as session:
-        from app.domain import Project
-
-        project = Project(name="调度测试", goal="")
-        session.add(project)
-        session.flush()
-        run, job = services.submit_run(session, project, kind, payload or {})
-        return project.id, run.id, job.id
+        run, job = services.submit_run(session, None, kind, payload or {})
+        return None, run.id, job.id
 
 
 def test_run_once_executes_mock_job(app, scheduler, settings):
@@ -45,7 +40,7 @@ def test_run_once_executes_mock_job(app, scheduler, settings):
         assert run.status == RunStatus.succeeded.value
         assert all(s.status == StepStatus.succeeded.value for s in run.steps)
 
-    artifact = settings.data_dir / "projects" / project_id / "mock-output" / f"{job_id}.json"
+    artifact = settings.data_dir / "tasks" / "_unattached" / "mock-output" / f"{job_id}.json"
     assert artifact.is_file()
 
 

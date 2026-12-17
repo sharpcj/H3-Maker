@@ -1,8 +1,9 @@
 import type { ReactNode } from 'react'
-import { InboxIcon } from 'lucide-react'
+import { CheckIcon, InboxIcon } from 'lucide-react'
 
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
+import type { TaskStage } from '@/api/types'
 
 /** 任务/渲染/发布等状态的统一徽章 */
 const STATUS_META: Record<string, { label: string; className: string; dot: string }> = {
@@ -129,6 +130,80 @@ export function FieldRow({ label, children }: { label: string; children: ReactNo
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <span className="min-w-0 truncate font-medium">{children}</span>
     </div>
+  )
+}
+
+// ---------- 任务（视频制作）流水线阶段 ----------
+
+export const TASK_STAGE_ORDER: TaskStage[] = [
+  'audio_analysis',
+  'shot_breakdown',
+  'video_generation',
+  'video_composition',
+  'subtitle_generation',
+  'publish',
+  'completed',
+]
+
+export const TASK_STAGE_LABELS: Record<TaskStage, string> = {
+  audio_analysis: '音频分析',
+  shot_breakdown: '镜头拆解',
+  video_generation: '生成视频',
+  video_composition: '视频合成',
+  subtitle_generation: '字幕生成',
+  publish: '发布',
+  completed: '完成',
+}
+
+export function taskStageLabel(stage: string): string {
+  return TASK_STAGE_LABELS[stage as TaskStage] ?? stage
+}
+
+/** 七阶段流水线轨道；video_generation 阶段附带镜头选择进度 x/y */
+export function StageTrack({
+  stage,
+  shots,
+  selected,
+}: {
+  stage: TaskStage
+  shots?: number
+  selected?: number
+}) {
+  const current = TASK_STAGE_ORDER.indexOf(stage)
+  return (
+    <ol className="flex flex-wrap items-center gap-y-1.5">
+      {TASK_STAGE_ORDER.map((s, i) => {
+        const done = i < current
+        const active = i === current
+        const label =
+          s === 'video_generation' && shots != null
+            ? `${TASK_STAGE_LABELS[s]} ${selected ?? 0}/${shots}`
+            : TASK_STAGE_LABELS[s]
+        return (
+          <li key={s} className="flex items-center">
+            {i > 0 && (
+              <span
+                className={cn(
+                  'mx-1 h-px w-3 sm:w-5',
+                  done || active ? 'bg-indigo-300' : 'bg-slate-200',
+                )}
+              />
+            )}
+            <span
+              className={cn(
+                'flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs',
+                done && 'bg-indigo-50 text-indigo-600',
+                active && 'bg-indigo-600 font-medium text-white shadow-sm',
+                !done && !active && 'bg-slate-100 text-slate-400',
+              )}
+            >
+              {done && <CheckIcon className="size-3" />}
+              {label}
+            </span>
+          </li>
+        )
+      })}
+    </ol>
   )
 }
 

@@ -16,22 +16,71 @@ from pydantic import BaseModel, Field
 
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
-    goal: str = Field(default="", max_length=4000)
+    description: str = Field(default="", max_length=4000)
+    cover_asset_id: str | None = None
 
 
 class ProjectUpdate(BaseModel):
     revision: int
     name: str | None = Field(default=None, min_length=1, max_length=200)
-    goal: str | None = Field(default=None, max_length=4000)
-    status: Literal["active", "archived"] | None = None
+    description: str | None = Field(default=None, max_length=4000)
+    cover_asset_id: str | None = None
 
 
 class ProjectOut(BaseModel):
     id: str
     name: str
-    goal: str
-    status: str
+    description: str
+    cover_asset_id: str | None
     revision: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaskCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    # ---- MiniMax H3 生成参数 ----
+    reference_image_ids: list[str] = Field(default_factory=list, max_length=9)
+    reference_audio_asset_id: str | None = None
+    reference_video_asset_ids: list[str] = Field(default_factory=list, max_length=3)
+    prompt: str = Field(default="", max_length=7000)
+    model: Literal["MiniMax-H3", "MiniMax-H3-Max"] = "MiniMax-H3"
+    resolution: Literal["480P", "768P", "2K"] = "768P"
+    aspect_ratio: Literal["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
+    duration_seconds: int = Field(default=10, ge=4, le=15)
+    iteration_steps: int = Field(default=1, ge=1, le=10)
+    watermark: bool = False
+
+
+class TaskUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    reference_image_ids: list[str] | None = Field(default=None, max_length=9)
+    reference_audio_asset_id: str | None = None
+    reference_video_asset_ids: list[str] | None = Field(default=None, max_length=3)
+    prompt: str | None = Field(default=None, max_length=7000)
+    model: Literal["MiniMax-H3", "MiniMax-H3-Max"] | None = None
+    resolution: Literal["480P", "768P", "2K"] | None = None
+    aspect_ratio: Literal["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] | None = None
+    duration_seconds: int | None = Field(default=None, ge=4, le=15)
+    iteration_steps: int | None = Field(default=None, ge=1, le=10)
+    watermark: bool | None = None
+
+
+class TaskOut(BaseModel):
+    id: str
+    project_id: str
+    name: str
+    status: str
+    reference_image_ids: list[str]
+    reference_audio_asset_id: str | None
+    reference_video_asset_ids: list[str]
+    prompt: str
+    model: str
+    resolution: str
+    aspect_ratio: str
+    duration_seconds: int
+    iteration_steps: int
+    watermark: bool
     created_at: datetime
     updated_at: datetime
 
@@ -55,7 +104,7 @@ class StepRunOut(BaseModel):
 class JobOut(BaseModel):
     id: str
     kind: str
-    project_id: str | None
+    task_id: str | None
     run_id: str | None
     status: str
     attempt: int
@@ -68,7 +117,7 @@ class JobOut(BaseModel):
 
 class RunOut(BaseModel):
     id: str
-    project_id: str
+    task_id: str | None
     kind: str
     status: str
     input_snapshot: dict[str, Any]
@@ -145,14 +194,6 @@ class CharacterImageUpdate(BaseModel):
 class ImportCreate(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
     kind: str = "douyin"
-
-
-class ProjectInputUpdate(BaseModel):
-    character_id: str | None = None
-    character_image_id: str | None = None
-    main_audio_asset_id: str | None = None
-    extra_asset_ids: list[str] | None = None
-    description: str | None = None
 
 
 class LyricsCreate(BaseModel):

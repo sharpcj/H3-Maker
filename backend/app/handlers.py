@@ -21,12 +21,11 @@ from .domain import (
     CharacterImageGroup,
     ImportRecord,
     LyricsRevision,
-    Project,
-    ProjectInput,
     PromptRevision,
     ProviderConfig,
     Shot,
     StoryboardRevision,
+    Task,
     utcnow,
 )
 from .jobs_registry import JobContext, register_handler
@@ -167,25 +166,21 @@ def douyin_import_handler(ctx: JobContext) -> dict:
 def song_analysis_handler(ctx: JobContext) -> dict:
     payload = dict(ctx.payload)
     with ctx.session_factory() as session:
-        project = session.get(Project, ctx.project_id) if ctx.project_id else None
-        if project is None:
-            raise ProviderError("项目不存在")
-        project_input = session.scalar(
-            select(ProjectInput).where(ProjectInput.project_id == project.id)
-            .order_by(ProjectInput.revision.desc()).limit(1)
-        )
-        if project_input is None or not project_input.main_audio_asset_id:
-            raise ProviderError("缺少主音频，无法分析歌曲")
-        audio_asset = session.get(Asset, project_input.main_audio_asset_id)
+        task = session.get(Task, ctx.task_id) if ctx.task_id else None
+        if task is None:
+            raise ProviderError("任务不存在")
+        if not task.reference_audio_asset_id:
+            raise ProviderError("缺少参考音频，无法分析歌曲")
+        audio_asset = session.get(Asset, task.reference_audio_asset_id)
         if audio_asset is None:
-            raise ProviderError("主音频素材不存在")
+            raise ProviderError("参考音频素材不存在")
 
         config_row = get_provider(session, Capability.audio_analysis, payload.get("provider_config_id"))
         provider = build_provider(config_row)
         result = provider.analyze(asset_path(ctx.storage_root, audio_asset), {})
 
         revision = AnalysisRevision(
-            project_id=project.id,
+            task_id=task.id,
             job_id=ctx.job_id,
             provider_config_snapshot={"id": config_row.id, "adapter_type": config_row.adapter_type},
             result=result,
@@ -203,16 +198,12 @@ def lyrics_transcribe_handler(ctx: JobContext) -> dict:
     """识别或对齐歌词：payload 带 text 时走人工文本对齐（manual），否则走识别（recognized）。"""
     payload = dict(ctx.payload)
     with ctx.session_factory() as session:
-        project = session.get(Project, ctx.project_id) if ctx.project_id else None
-        if project is None:
-            raise ProviderError("项目不存在")
-        project_input = session.scalar(
-            select(ProjectInput).where(ProjectInput.project_id == project.id)
-            .order_by(ProjectInput.revision.desc()).limit(1)
-        )
-        if project_input is None or not project_input.main_audio_asset_id:
-            raise ProviderError("缺少主音频")
-        audio_asset = session.get(Asset, project_input.main_audio_asset_id)
+        task = session.get(Task, ctx.task_id) if ctx.task_id else None
+        if task is None:
+            raise ProviderError("任务不存在")
+        if not task.reference_audio_asset_id:
+            raise ProviderError("缺少参考音频")
+        audio_asset = session.get(Asset, task.reference_audio_asset_id)
         path = asset_path(ctx.storage_root, audio_asset)
 
         manual_text = (payload.get("text") or "").strip()
@@ -228,7 +219,7 @@ def lyrics_transcribe_handler(ctx: JobContext) -> dict:
             kind, source = "recognized", config_row.adapter_type
 
         revision = LyricsRevision(
-            project_id=project.id,
+            task_id=task.id,
             kind=kind,
             text="\n".join(line.get("text", "") for line in result.get("lines", [])),
             lines=result.get("lines", []),
@@ -247,34 +238,32 @@ def lyrics_transcribe_handler(ctx: JobContext) -> dict:
 def storyboard_generation_handler(ctx: JobContext) -> dict:
     payload = dict(ctx.payload)
     with ctx.session_factory() as session:
-        project = session.get(Project, ctx.project_id) if ctx.project_id else None
-        if project is None:
-            raise ProviderError("项目不存在")
+        task = session.get(Task, ctx.task_id) if ctx.task_id else None
+        if task is None:
+            raise ProviderError("任务不存在")
 
-        project_input = session.scalar(
-            select(ProjectInput).where(ProjectInput.project_id == project.id)
-            .order_by(ProjectInput.revision.desc()).limit(1)
-        )
-        description = project_input.description if project_input else ""
+        description = task.prompt
         character_name = None
-        if project_input and project_input.character_id:
-            character = session.get(Character, project_input.character_id)
-            character_name = character.name if character else None
+        if task.reference_image_ids:
+            image = session.get(CharacterImage, task.reference_image_ids[0])
+            if image is not None:
+                character = session.get(Character, image.character_id)
+                character_name = character.name if character else None
 
-        # 时长来源：最新歌曲分析；缺失时探测主音频
+        # 时长来源：最新歌曲分析；缺失时探测参考音频
         duration_ms = 0
         analysis = session.scalar(
-            select(AnalysisRevision).where(AnalysisRevision.project_id == project.id)
+            select(AnalysisRevision).where(AnalysisRevision.task_id == task.id)
             .order_by(AnalysisRevision.created_at.desc()).limit(1)
         )
         if analysis:
             duration_ms = int((analysis.result or {}).get("duration_ms") or 0)
-        if duration_ms <= 0 and project_input and project_input.main_audio_asset_id:
-            audio_asset = session.get(Asset, project_input.main_audio_asset_id)
+        if duration_ms <= 0 and task.reference_audio_asset_id:
+            audio_asset = session.get(Asset, task.reference_audio_asset_id)
             if audio_asset and audio_asset.media_info:
                 duration_ms = int(audio_asset.media_info.get("duration_ms") or 0)
         if duration_ms <= 0:
-            raise ProviderError("无法确定歌曲时长：请先完成歌曲分析或检查主音频")
+            raise ProviderError("无法确定歌曲时长：请先完成歌曲分析或检查参考音频")
 
         llm_config = get_provider(session, Capability.llm, payload.get("provider_config_id"))
         llm = build_provider(llm_config)
@@ -288,7 +277,7 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
         )
 
         storyboard = StoryboardRevision(
-            project_id=project.id,
+            task_id=task.id,
             status="draft",
             based_on={"duration_ms": duration_ms, "llm_config_id": llm_config.id},
             note=draft.get("note", ""),
@@ -316,7 +305,7 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
             )
             session.add(shot)
             session.flush()
-            internal = _shot_internal(shot, project_input)
+            internal = _shot_internal(shot, task)
             session.add(
                 PromptRevision(
                     shot_id=shot.id,
@@ -336,7 +325,8 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
         }
 
 
-def _shot_internal(shot: Shot, project_input: ProjectInput | None) -> dict:
+def _shot_internal(shot: Shot, task: Task | None) -> dict:
+    """镜头内部结构化提示词；task 携带 MiniMax H3 生成参数，供适配器转换。"""
     return {
         "shot_id": shot.id,
         "seq": shot.seq,
@@ -349,5 +339,19 @@ def _shot_internal(shot: Shot, project_input: ProjectInput | None) -> dict:
         "camera": shot.camera,
         "emotion": shot.emotion,
         "transition": shot.transition,
-        "reference_image": project_input.character_image_id if project_input else None,
+        "reference_image": task.reference_image_ids[0] if task and task.reference_image_ids else None,
+        "h3": (
+            {
+                "model": task.model,
+                "resolution": task.resolution,
+                "ratio": task.aspect_ratio,
+                "duration": task.duration_seconds,
+                "iteration_steps": task.iteration_steps,
+                "watermark": task.watermark,
+                "reference_image_ids": task.reference_image_ids,
+                "reference_video_asset_ids": task.reference_video_asset_ids,
+            }
+            if task
+            else {}
+        ),
     }

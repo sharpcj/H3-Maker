@@ -198,7 +198,7 @@ class JobScheduler:
                 job_id=job.id,
                 kind=job.kind,
                 payload=dict(job.payload or {}),
-                project_id=job.project_id,
+                task_id=job.task_id,
                 attempt_no=attempt_no,
                 # 带提交语义的会话作用域（Database.session）；处理器退出 with 即提交
                 session_factory=self.db.session,
@@ -259,6 +259,10 @@ class JobScheduler:
                     self._close_attempt(session, j, "succeeded", None)
                     self._attach_output(session, j, output)
                     self._settle_run(session, j, RunStatus.succeeded)
+                    # 处理器产出新产物后推进任务流水线阶段
+                    from .services import refresh_task_status
+
+                    refresh_task_status(session, j.task_id)
 
     def _attach_output(self, session: Session, job: Job, output: dict) -> None:
         if job.run is None:

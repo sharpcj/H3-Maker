@@ -12,17 +12,18 @@ import { formatDuration } from '@/lib/utils'
 import type { Shot } from '@/api/types'
 
 interface PanelProps {
-  projectId: string
+  taskId: string
   onChanged: () => void
 }
 
-export function StoryboardPanel({ projectId, onChanged }: PanelProps) {
+export function StoryboardPanel({ taskId, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
+  const { data: workbench } = useWorkbench(taskId)
   const storyboard = workbench?.storyboards?.[0] ?? null
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
+    queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     onChanged()
   }
 
@@ -37,7 +38,7 @@ export function StoryboardPanel({ projectId, onChanged }: PanelProps) {
               size="sm"
               onClick={async () => {
                 try {
-                  await api.startStoryboard(projectId)
+                  await api.startStoryboard(taskId)
                   invalidate()
                 } catch (storyboardError) {
                   alert(errorMessage(storyboardError))

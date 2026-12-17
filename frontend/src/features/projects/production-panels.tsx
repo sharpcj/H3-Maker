@@ -30,15 +30,15 @@ import type { Render } from '@/api/types'
 const NONE_VALUE = '__none__'
 
 interface PanelProps {
-  projectId: string
+  taskId: string
   onChanged: () => void
 }
 
 // ---------- 合成面板 ----------
 
-export function ComposePanel({ projectId, onChanged }: PanelProps) {
+export function ComposePanel({ taskId, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
+  const { data: workbench } = useWorkbench(taskId)
   const storyboard = workbench?.storyboards?.[0] ?? null
   const composition = workbench?.composition ?? null
   const renders = workbench?.renders ?? []
@@ -52,7 +52,8 @@ export function ComposePanel({ projectId, onChanged }: PanelProps) {
   const [fps, setFps] = useState(30)
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
+    queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     onChanged()
   }
 
@@ -74,14 +75,14 @@ export function ComposePanel({ projectId, onChanged }: PanelProps) {
       return
     }
     try {
-      const saved = await api.saveComposition(projectId, {
+      const saved = await api.saveComposition(taskId, {
         timeline,
         subtitle_style: { enabled: subtitleEnabled, font, font_size: fontSize, color },
         output_spec: { width, height, fps },
       })
       invalidate()
       if (thenRender) {
-        await api.createRender(projectId, {
+        await api.createRender(taskId, {
           composition_revision_id: saved.id,
           preview: thenRender === 'preview',
         })
@@ -218,9 +219,9 @@ const MANUAL_ITEMS = [
   { code: 'av_sync', label: '音画同步' },
 ]
 
-export function ChecksPanel({ projectId, onChanged }: PanelProps) {
+export function ChecksPanel({ taskId, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
+  const { data: workbench } = useWorkbench(taskId)
   const renders = (workbench?.renders ?? []).filter((render) => render.status === 'succeeded')
   const [selectedRender, setSelectedRender] = useState<Render | null>(null)
   const [manualChecked, setManualChecked] = useState<Record<string, boolean>>({})
@@ -229,7 +230,8 @@ export function ChecksPanel({ projectId, onChanged }: PanelProps) {
   const { data: reports } = useRendersChecks(activeRender?.id)
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
+    queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     queryClient.invalidateQueries({ queryKey: ['checks', activeRender?.id] })
     onChanged()
   }
@@ -377,9 +379,9 @@ export function ChecksPanel({ projectId, onChanged }: PanelProps) {
 
 // ---------- 发布面板 ----------
 
-export function PublishPanel({ projectId, onChanged }: PanelProps) {
+export function PublishPanel({ taskId, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
-  const { data: workbench } = useWorkbench(projectId)
+  const { data: workbench } = useWorkbench(taskId)
   const { data: accounts } = useAccounts()
   const renders = (workbench?.renders ?? []).filter((render) => render.status === 'succeeded')
   const [renderId, setRenderId] = useState('')
@@ -390,7 +392,8 @@ export function PublishPanel({ projectId, onChanged }: PanelProps) {
   const { data: publishRuns } = usePublishRuns(activeRender || undefined)
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ['workbench', projectId] })
+    queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     queryClient.invalidateQueries({ queryKey: ['publish-runs', activeRender] })
     onChanged()
   }

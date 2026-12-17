@@ -23,7 +23,7 @@ from .domain import (
     Job,
     JobStatus,
     Project,
-    ProjectInput,
+    Task,
 )
 
 
@@ -103,19 +103,21 @@ def asset_path(storage_root: Path, asset: Asset) -> Path:
 
 
 def delete_asset(session: Session, storage_root: Path, asset: Asset) -> None:
-    """删除素材前检查项目引用（PRD 6.2）。"""
+    """删除素材前检查引用（PRD 6.2）：项目封面 / 任务参考音频、参考视频。"""
     refs = []
     if session.scalar(
-        select(func.count()).select_from(ProjectInput).where(
-            ProjectInput.main_audio_asset_id == asset.id
-        )
+        select(func.count()).select_from(Project).where(Project.cover_asset_id == asset.id)
     ):
-        refs.append("项目主音频")
+        refs.append("项目封面")
+    if session.scalar(
+        select(func.count()).select_from(Task).where(Task.reference_audio_asset_id == asset.id)
+    ):
+        refs.append("任务参考音频")
     if not refs:
-        # extra_asset_ids 为 JSON 列表，简单包含匹配
-        rows = session.execute(select(ProjectInput.extra_asset_ids)).scalars().all()
+        # JSON 列表，简单包含匹配
+        rows = session.execute(select(Task.reference_video_asset_ids)).scalars().all()
         if any(asset.id in (row or []) for row in rows):
-            refs.append("项目媒体输入")
+            refs.append("任务参考视频")
     if refs:
         raise HTTPException(
             status_code=409,
@@ -172,14 +174,13 @@ def update_character(
 
 
 def delete_character(session: Session, character: Character) -> None:
-    """删除角色前检查项目输入引用；提示归档替代。"""
-    refs = session.scalar(
-        select(func.count()).select_from(ProjectInput).where(ProjectInput.character_id == character.id)
-    )
-    if refs:
+    """删除角色前检查任务参考图引用；提示归档替代。"""
+    image_ids = {image.id for image in character.images}
+    rows = session.execute(select(Task.reference_image_ids)).scalars().all()
+    if any(image_ids & set(row or []) for row in rows):
         raise HTTPException(
             status_code=409,
-            detail={"code": "character_in_use", "message": f"角色被 {refs} 个项目输入引用，建议归档而非删除"},
+            detail={"code": "character_in_use", "message": "角色的参考图被任务引用，建议归档而非删除"},
         )
     session.delete(character)
 
@@ -195,15 +196,11 @@ def set_primary_image(session: Session, character: Character, image_id: str) -> 
 
 
 def delete_character_image(session: Session, image: CharacterImage) -> None:
-    refs = session.scalar(
-        select(func.count()).select_from(ProjectInput).where(
-            ProjectInput.character_image_id == image.id
-        )
-    )
-    if refs:
+    rows = session.execute(select(Task.reference_image_ids)).scalars().all()
+    if any(image.id in (row or []) for row in rows):
         raise HTTPException(
             status_code=409,
-            detail={"code": "image_in_use", "message": "参考图被项目输入引用，不能删除"},
+            detail={"code": "image_in_use", "message": "参考图被任务引用，不能删除"},
         )
     session.delete(image)
 

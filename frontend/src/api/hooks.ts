@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from './client'
-import { isJobActive, type Job } from './types'
+import { isJobActive, type Job, type TaskCreateInput } from './types'
 
 // 服务端状态统一交给 TanStack Query（技术方案第 9 节）；
 // 界面卸载只停止轮询，不取消后台任务。
@@ -11,6 +11,8 @@ const IDLE_REFRESH_MS = 8000
 export function useHealth() {
   return useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 15000 })
 }
+
+// ---------- 项目 ----------
 
 export function useProjects() {
   return useQuery({
@@ -46,11 +48,54 @@ export function useSubmitRun(projectId: string | undefined) {
   })
 }
 
-export function useProjectJobs(projectId: string | undefined) {
+// ---------- 任务（视频制作） ----------
+
+export function useTasks() {
   return useQuery({
-    queryKey: ['jobs', { project_id: projectId }],
-    queryFn: () => api.listJobs({ project_id: projectId, page: 1, page_size: 50 }),
+    queryKey: ['tasks'],
+    queryFn: () => api.listTasks(),
+    refetchInterval: ACTIVE_REFRESH_MS,
+  })
+}
+
+export function useTask(taskId: string | undefined) {
+  return useQuery({
+    queryKey: ['task', taskId],
+    queryFn: () => api.getTask(taskId!),
+    enabled: Boolean(taskId),
+    refetchInterval: ACTIVE_REFRESH_MS,
+  })
+}
+
+export function useProjectTasks(projectId: string | undefined) {
+  return useQuery({
+    queryKey: ['project-tasks', projectId],
+    // 复用任务中心端点（带流水线明细 shots/selected），按项目过滤
+    queryFn: () => api.listTasks({ project_id: projectId }).then((result) => result.items),
     enabled: Boolean(projectId),
+    refetchInterval: ACTIVE_REFRESH_MS,
+  })
+}
+
+export function useCreateTask(projectId: string | undefined) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (body: TaskCreateInput) => {
+      if (!projectId) throw new Error('缺少项目 ID')
+      return api.createTask(projectId, body)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['project-tasks', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    },
+  })
+}
+
+export function useTaskJobs(taskId: string | undefined) {
+  return useQuery({
+    queryKey: ['jobs', { task_id: taskId }],
+    queryFn: () => api.listJobs({ task_id: taskId, page: 1, page_size: 50 }),
+    enabled: Boolean(taskId),
     refetchInterval: (query) => {
       const items = query.state.data?.items
       if (!items || items.length === 0) return IDLE_REFRESH_MS
@@ -76,16 +121,6 @@ export function useCancelJob() {
   return useMutation({
     mutationFn: (jobId: string) => api.cancelJob(jobId),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['jobs'] }),
-  })
-}
-
-// ---------- 视频生成任务（任务中心） ----------
-
-export function useVideoTasks() {
-  return useQuery({
-    queryKey: ['video-tasks'],
-    queryFn: api.listVideoTasks,
-    refetchInterval: ACTIVE_REFRESH_MS,
   })
 }
 
@@ -131,23 +166,22 @@ export function useImports() {
   return useQuery({ queryKey: ['imports'], queryFn: api.listImports, refetchInterval: 2000 })
 }
 
-// ---------- M2/M3/M4 工作台 ----------
+// ---------- M2/M3/M4 工作台（任务作用域） ----------
 
-export function useWorkbench(projectId: string | undefined) {
+export function useWorkbench(taskId: string | undefined) {
   return useQuery({
-    queryKey: ['workbench', projectId],
-    enabled: Boolean(projectId),
+    queryKey: ['workbench', taskId],
+    enabled: Boolean(taskId),
     queryFn: async () => {
-      if (!projectId) throw new Error('缺少项目 ID')
-      const [input, analysis, lyrics, storyboards, composition, renders] = await Promise.all([
-        api.getProjectInput(projectId).catch(() => null),
-        api.listAnalysis(projectId).catch(() => []),
-        api.listLyrics(projectId).catch(() => []),
-        api.listStoryboards(projectId).catch(() => []),
-        api.getComposition(projectId).catch(() => null),
-        api.listRenders(projectId).catch(() => []),
+      if (!taskId) throw new Error('缺少任务 ID')
+      const [analysis, lyrics, storyboards, composition, renders] = await Promise.all([
+        api.listAnalysis(taskId).catch(() => []),
+        api.listLyrics(taskId).catch(() => []),
+        api.listStoryboards(taskId).catch(() => []),
+        api.getComposition(taskId).catch(() => null),
+        api.listRenders(taskId).catch(() => []),
       ])
-      return { input, analysis, lyrics, storyboards, composition, renders }
+      return { analysis, lyrics, storyboards, composition, renders }
     },
     // 工作台聚合数据：固定短轮询，后台任务完成后界面自动跟进
     refetchInterval: 2500,

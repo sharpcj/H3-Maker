@@ -15,7 +15,6 @@ from .domain import (
     CompositionRevision,
     LyricsRevision,
     PlatformAccount,
-    ProjectInput,
     PromptRevision,
     ProviderConfig,
     PublishRun,
@@ -23,6 +22,7 @@ from .domain import (
     Shot,
     ShotOutput,
     StoryboardRevision,
+    Task,
     utcnow,
 )
 from .handlers import asset_path, shot_fingerprint
@@ -71,13 +71,8 @@ def shot_generation_handler(ctx: JobContext) -> dict:
         if prompt is None:
             from .handlers import _shot_internal
 
-            project_input = session.scalar(
-                select(ProjectInput)
-                .join(StoryboardRevision, StoryboardRevision.project_id == ProjectInput.project_id)
-                .where(StoryboardRevision.id == shot.storyboard_revision_id)
-                .order_by(ProjectInput.revision.desc()).limit(1)
-            )
-            internal = _shot_internal(shot, project_input)
+            task = session.get(Task, storyboard.task_id)
+            internal = _shot_internal(shot, task)
             prompt = PromptRevision(
                 shot_id=shot.id,
                 internal=internal,
@@ -237,7 +232,7 @@ def composition_render_handler(ctx: JobContext) -> dict:
         if render is None:
             raise ProviderError("渲染记录不存在")
         render_id = render.id
-        project_id = composition.project_id
+        task_id = composition.task_id
 
         timeline = composition.timeline or []
         if not timeline:
@@ -253,18 +248,15 @@ def composition_render_handler(ctx: JobContext) -> dict:
                 raise ProviderError("镜头视频素材缺失")
             segment_assets.append((seg, str(ctx.storage_root / asset.managed_path)))
 
-        project_input = session.scalar(
-            select(ProjectInput).where(ProjectInput.project_id == project_id)
-            .order_by(ProjectInput.revision.desc()).limit(1)
-        )
+        task = session.get(Task, task_id)
         audio_path = None
-        if project_input and project_input.main_audio_asset_id:
-            audio_asset = session.get(Asset, project_input.main_audio_asset_id)
+        if task and task.reference_audio_asset_id:
+            audio_asset = session.get(Asset, task.reference_audio_asset_id)
             if audio_asset:
                 audio_path = str(ctx.storage_root / audio_asset.managed_path)
 
         lyrics = session.scalar(
-            select(LyricsRevision).where(LyricsRevision.project_id == project_id)
+            select(LyricsRevision).where(LyricsRevision.task_id == task_id)
             .order_by(LyricsRevision.created_at.desc()).limit(1)
         )
         spec = composition.output_spec or {}

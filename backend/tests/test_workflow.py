@@ -1,4 +1,4 @@
-"""M2–M4 端到端工作流测试：输入 → 分析 → 歌词 → 分镜 → 镜头 → 合成 → 检查 → 发布。"""
+"""M2–M4 端到端工作流测试：任务（参考图/参考音频）→ 分析 → 歌词 → 分镜 → 镜头 → 合成 → 检查 → 发布。"""
 
 from __future__ import annotations
 
@@ -10,10 +10,15 @@ def _run(scheduler) -> None:
     scheduler._wait_in_flight()
 
 
+def _task_status(client, tid: str) -> str:
+    return client.get(f"/api/v1/tasks/{tid}").json()["status"]
+
+
 def test_full_workflow(client, scheduler):
-    # ---- 项目与输入 ----
-    project = client.post("/api/v1/projects", json={"name": "完整链路", "goal": "E2E"}).json()
+    # ---- 项目与任务 ----
+    project = client.post("/api/v1/projects", json={"name": "完整链路", "description": "E2E"}).json()
     pid = project["id"]
+    assert "status" not in project  # 项目没有状态
 
     audio = client.post("/api/v1/assets", files={"file": ("main.wav", make_wav(4.0), "audio/wav")}).json()
     character = client.post("/api/v1/characters", json={"name": "主角"}).json()
@@ -22,45 +27,53 @@ def test_full_workflow(client, scheduler):
         files={"file": ("ref.png", make_png(), "image/png")},
     ).json()
 
-    saved = client.put(
-        f"/api/v1/projects/{pid}/input",
+    task = client.post(
+        f"/api/v1/projects/{pid}/tasks",
         json={
-            "character_id": character["id"],
-            "character_image_id": image["id"],
-            "main_audio_asset_id": audio["id"],
-            "description": "夜晚城市霓虹风格",
+            "name": "夏日 MV",
+            "reference_image_ids": [image["id"]],
+            "reference_audio_asset_id": audio["id"],
+            "prompt": "夜晚城市霓虹风格",
+            "aspect_ratio": "16:9",
+            "resolution": "768P",
+            "duration_seconds": 10,
+            "iteration_steps": 1,
         },
     )
-    assert saved.status_code == 201
+    assert task.status_code == 201
+    tid = task.json()["id"]
+    assert task.json()["status"] == "audio_analysis"
 
     # 输入被引用后素材不可删除
     assert client.delete(f"/api/v1/assets/{audio['id']}").status_code == 409
     assert client.delete(f"/api/v1/characters/{character['id']}").status_code == 409
 
     # ---- 歌曲分析 ----
-    assert client.post(f"/api/v1/projects/{pid}/analysis").status_code == 202
+    assert client.post(f"/api/v1/tasks/{tid}/analysis").status_code == 202
     _run(scheduler)
-    analyses = client.get(f"/api/v1/projects/{pid}/analysis-revisions").json()
+    analyses = client.get(f"/api/v1/tasks/{tid}/analysis-revisions").json()
     assert len(analyses) == 1
     assert analyses[0]["result"]["duration_ms"] == 4000
+    assert _task_status(client, tid) == "shot_breakdown"
 
     # ---- 歌词（人工文本对齐） ----
-    assert client.post(f"/api/v1/projects/{pid}/lyrics", json={"text": "第一句歌词\n第二句歌词"}).status_code == 202
+    assert client.post(f"/api/v1/tasks/{tid}/lyrics", json={"text": "第一句歌词\n第二句歌词"}).status_code == 202
     _run(scheduler)
-    lyrics = client.get(f"/api/v1/projects/{pid}/lyrics-revisions").json()
+    lyrics = client.get(f"/api/v1/tasks/{tid}/lyrics-revisions").json()
     assert len(lyrics) == 1
     assert lyrics[0]["kind"] == "manual"
     assert len(lyrics[0]["lines"]) == 2
 
     # ---- 分镜草案 + 确认 ----
-    assert client.post(f"/api/v1/projects/{pid}/storyboard").status_code == 202
+    assert client.post(f"/api/v1/tasks/{tid}/storyboard").status_code == 202
     _run(scheduler)
-    storyboards = client.get(f"/api/v1/projects/{pid}/storyboard-revisions").json()
+    storyboards = client.get(f"/api/v1/tasks/{tid}/storyboard-revisions").json()
     assert len(storyboards) == 1
     storyboard = storyboards[0]
     assert storyboard["status"] == "draft"
     assert len(storyboard["shots"]) >= 3
     assert all(shot["prompt"] for shot in storyboard["shots"])  # 提示词已生成
+    assert _task_status(client, tid) == "video_generation"
 
     confirmed = client.patch(
         f"/api/v1/storyboard-revisions/{storyboard['id']}",
@@ -75,19 +88,29 @@ def test_full_workflow(client, scheduler):
     assert client.post(f"/api/v1/shots/{shot['id']}/generation-runs").status_code == 202
     _run(scheduler)
 
-    storyboards = client.get(f"/api/v1/projects/{pid}/storyboard-revisions").json()
+    storyboards = client.get(f"/api/v1/tasks/{tid}/storyboard-revisions").json()
     shot = storyboards[0]["shots"][0]
     outputs = shot["outputs"]
     assert len(outputs) == 2
     assert sum(1 for o in outputs if o["status"] == "succeeded") == 2
 
-    # ---- 合成 ----
-    selected = [o for o in outputs if o["is_selected"]][0]
-    timeline = [
-        {"shot_output_id": selected["id"], "start_ms": shot["start_ms"], "end_ms": shot["end_ms"]}
-    ]
+    # ---- 合成（需先选齐所有镜头版本） ----
+    # 其余镜头也各生成一个候选（逐个执行，避免并发上限影响）
+    for sb_shot in storyboards[0]["shots"]:
+        client.post(f"/api/v1/shots/{sb_shot['id']}/generation-runs")
+        _run(scheduler)
+    storyboards = client.get(f"/api/v1/tasks/{tid}/storyboard-revisions").json()
+    timeline = []
+    for sb_shot in storyboards[0]["shots"]:
+        succeeded = [o for o in sb_shot["outputs"] if o["status"] == "succeeded"]
+        assert succeeded
+        client.post(f"/api/v1/shots/{sb_shot['id']}/outputs/{succeeded[0]['id']}/select")
+        timeline.append(
+            {"shot_output_id": succeeded[0]["id"], "start_ms": sb_shot["start_ms"], "end_ms": sb_shot["end_ms"]}
+        )
+
     composition = client.post(
-        f"/api/v1/projects/{pid}/composition-revisions",
+        f"/api/v1/tasks/{tid}/composition-revisions",
         json={
             "timeline": timeline,
             "subtitle_style": {"enabled": True, "font_size": 20, "color": "#FFFFFF"},
@@ -96,14 +119,16 @@ def test_full_workflow(client, scheduler):
     )
     assert composition.status_code == 201
     comp_id = composition.json()["id"]
+    assert _task_status(client, tid) == "video_composition"
 
-    render_resp = client.post(f"/api/v1/projects/{pid}/renders", json={"composition_revision_id": comp_id})
+    render_resp = client.post(f"/api/v1/tasks/{tid}/renders", json={"composition_revision_id": comp_id})
     assert render_resp.status_code == 202
     _run(scheduler)
-    renders = client.get(f"/api/v1/projects/{pid}/renders").json()
+    renders = client.get(f"/api/v1/tasks/{tid}/renders").json()
     render = renders[0]
     assert render["status"] == "succeeded", render.get("error")
     assert render["video_asset_id"]
+    assert _task_status(client, tid) == "publish"  # 合成+字幕完成，待发布
 
     # ---- 检查 ----
     assert client.post(f"/api/v1/renders/{render['id']}/checks").status_code == 202
@@ -136,6 +161,7 @@ def test_full_workflow(client, scheduler):
     runs = client.get("/api/v1/publish-runs", params={"render_id": render["id"]}).json()
     assert runs[0]["status"] == "succeeded"
     assert runs[0]["platform_work_id"]
+    assert _task_status(client, tid) == "completed"
 
     # 重复发布防护
     duplicate = client.post(
@@ -148,12 +174,15 @@ def test_full_workflow(client, scheduler):
 
 def test_storyboard_requires_confirmation(client, scheduler):
     project = client.post("/api/v1/projects", json={"name": "未确认"}).json()
-    pid = project["id"]
     audio = client.post("/api/v1/assets", files={"file": ("m.wav", make_wav(2.0), "audio/wav")}).json()
-    client.put(f"/api/v1/projects/{pid}/input", json={"main_audio_asset_id": audio["id"]})
-    client.post(f"/api/v1/projects/{pid}/storyboard")
+    task = client.post(
+        f"/api/v1/projects/{project['id']}/tasks",
+        json={"name": "任务", "reference_audio_asset_id": audio["id"]},
+    ).json()
+    tid = task["id"]
+    client.post(f"/api/v1/tasks/{tid}/storyboard")
     _run(scheduler)
-    storyboards = client.get(f"/api/v1/projects/{pid}/storyboard-revisions").json()
+    storyboards = client.get(f"/api/v1/tasks/{tid}/storyboard-revisions").json()
     shot = storyboards[0]["shots"][0]
     # 分镜未确认时 API 直接拒绝（409），不会创建任务
     submit = client.post(f"/api/v1/shots/{shot['id']}/generation-runs")

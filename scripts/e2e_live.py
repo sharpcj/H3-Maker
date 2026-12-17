@@ -79,10 +79,10 @@ def wait_job(client: Client, job_id: str, timeout: float = 120.0) -> dict:
     raise TimeoutError(f"任务 {job_id} 超时")
 
 
-def wait_render(client: Client, project_id: str, render_id: str, timeout: float = 180.0) -> dict:
+def wait_render(client: Client, task_id: str, render_id: str, timeout: float = 180.0) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        _, renders = client.request("GET", f"/api/v1/projects/{project_id}/renders")
+        _, renders = client.request("GET", f"/api/v1/tasks/{task_id}/renders")
         for render in renders:
             if render["id"] == render_id:
                 if render["status"] in ("succeeded", "failed"):
@@ -139,29 +139,30 @@ def main() -> int:
     image_id = next((img["id"] for img in character["images"] if img["is_primary"]), None) or (
         character["images"][0]["id"] if character["images"] else None
     )
-    status, project_input = client.request("PUT", f"/api/v1/projects/{project_id}/input", {
-        "character_id": character["id"],
-        "character_image_id": image_id,
-        "main_audio_asset_id": asset["id"],
-        "description": "夜晚舞台，暖色灯光",
+    status, task = client.request("POST", f"/api/v1/projects/{project_id}/tasks", {
+        "name": "E2E 视频任务",
+        "reference_image_ids": [image_id] if image_id else [],
+        "reference_audio_asset_id": asset["id"],
+        "prompt": "夜晚舞台，暖色灯光",
     })
-    check(status, 201, "保存项目输入", project_input)
+    check(status, 201, "新建视频制作任务", task)
+    task_id = task["id"]
 
     # M2 歌词（人工文本对齐，快）
-    status, lyrics_job = client.request("POST", f"/api/v1/projects/{project_id}/lyrics",
+    status, lyrics_job = client.request("POST", f"/api/v1/tasks/{task_id}/lyrics",
                                         {"text": "第一句歌词\n第二句歌词\n"})
     check(status, 202, "提交歌词对齐（任务）", lyrics_job)
     job = wait_job(client, lyrics_job["job_id"])
     check(0 if job["status"] == "succeeded" else 1, 0, f"歌词对齐完成（{job['status']}）")
 
     # M2 分镜
-    status, sb_job = client.request("POST", f"/api/v1/projects/{project_id}/storyboard")
+    status, sb_job = client.request("POST", f"/api/v1/tasks/{task_id}/storyboard")
     check(status, 202, "提交分镜生成（任务）", sb_job)
     job = wait_job(client, sb_job["job_id"])
     check(0 if job["status"] == "succeeded" else 1, 0, f"分镜生成完成（{job['status']}）")
 
     # 未确认不能生成镜头
-    status, storyboards = client.request("GET", f"/api/v1/projects/{project_id}/storyboard-revisions")
+    status, storyboards = client.request("GET", f"/api/v1/tasks/{task_id}/storyboard-revisions")
     check(status, 200, "获取分镜列表")
     storyboard = storyboards[0]
     shot = storyboard["shots"][0]
@@ -180,7 +181,7 @@ def main() -> int:
         job = wait_job(client, sg_job["job_id"])
         check(0 if job["status"] == "succeeded" else 1, 0, f"镜头生成完成（{job['status']}）")
 
-    status, storyboards = client.request("GET", f"/api/v1/projects/{project_id}/storyboard-revisions")
+    status, storyboards = client.request("GET", f"/api/v1/tasks/{task_id}/storyboard-revisions")
     shot = storyboards[0]["shots"][0]
     outputs = shot["outputs"]
     if len(outputs) < 2:
@@ -195,17 +196,17 @@ def main() -> int:
 
     # M3 合成 + 渲染
     timeline = [{"shot_output_id": other["id"], "start_ms": shot["start_ms"], "end_ms": shot["end_ms"]}]
-    status, composition = client.request("POST", f"/api/v1/projects/{project_id}/composition-revisions", {
+    status, composition = client.request("POST", f"/api/v1/tasks/{task_id}/composition-revisions", {
         "timeline": timeline,
         "subtitle_style": {"enabled": True, "font": "Sans", "font_size": 20, "color": "#FFFFFF"},
         "output_spec": {"width": 640, "height": 360, "fps": 24},
     })
     check(status, 201, "保存合成配置", composition)
 
-    status, render_resp = client.request("POST", f"/api/v1/projects/{project_id}/renders",
+    status, render_resp = client.request("POST", f"/api/v1/tasks/{task_id}/renders",
                                          {"composition_revision_id": composition["id"]})
     check(status, 202, "提交渲染（任务）", render_resp)
-    render = wait_render(client, project_id, render_resp["render_id"])
+    render = wait_render(client, task_id, render_resp["render_id"])
     check(0 if render["status"] == "succeeded" else 1, 0, f"渲染完成（{render['status']}）{render.get('error') or ''}")
 
     # M3 自动检查

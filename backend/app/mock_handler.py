@@ -28,8 +28,8 @@ def mock_generation_handler(ctx: JobContext) -> dict:
             raise JobCancelled(f"第 {stage} 阶段前收到取消请求")
         time.sleep(stage_seconds)
 
-    # 产物写入项目受管目录（文件名用内部 ID，不使用用户输入）
-    out_dir = ctx.storage_root / "projects" / (ctx.project_id or "_unattached") / "mock-output"
+    # 产物写入受管目录（文件名用内部 ID，不使用用户输入）
+    out_dir = ctx.storage_root / "tasks" / (ctx.task_id or "_unattached") / "mock-output"
     out_dir.mkdir(parents=True, exist_ok=True)
     artifact_path = out_dir / f"{ctx.job_id}.json"
     artifact = {

@@ -47,6 +47,6 @@ def scheduler(app, settings: Settings) -> JobScheduler:
 
 @pytest.fixture()
 def project_id(client) -> str:
-    response = client.post("/api/v1/projects", json={"name": "测试项目", "goal": "测试"})
+    response = client.post("/api/v1/projects", json={"name": "测试项目", "description": "测试"})
     assert response.status_code == 201
     return response.json()["id"]
