@@ -292,6 +292,11 @@ def cancel_job(session: Session, job: Job) -> Job:
     if job.status == JobStatus.queued.value:
         # 排队任务尚未执行，直接置为取消（Worker 领取时也会跳过）
         job.status = JobStatus.cancelled.value
+        if job.kind in ("media_import", "douyin_import"):
+            from .domain import ImportRecord
+            record = session.get(ImportRecord, job.payload.get("import_id"))
+            if record:
+                record.status = "cancelled"
         from .domain import utcnow
 
         job.finished_at = utcnow()

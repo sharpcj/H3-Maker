@@ -192,8 +192,14 @@ class CharacterImageUpdate(BaseModel):
 
 
 class ImportCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
     url: str = Field(min_length=1, max_length=2000)
-    kind: str = "douyin"
+    kind: Literal["auto", "douyin", "bilibili", "youtube"] = "auto"
+    start: str | None = Field(default=None, max_length=32)
+    end: str | None = Field(default=None, max_length=32)
+    fast: bool = False
+    page: int | None = Field(default=None, ge=1)
+    provider_config_id: str | None = None
 
 
 class LyricsCreate(BaseModel):

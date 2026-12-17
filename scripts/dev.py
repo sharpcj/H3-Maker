@@ -37,6 +37,9 @@ def main() -> int:
         print("安装前端依赖（pnpm install）…")
         subprocess.run(["pnpm", "install"], cwd=FRONTEND, check=True)
 
+    # 在 API/Worker 读取模型前同步数据库，包括素材导入参数等新增字段。
+    subprocess.run(["uv", "run", "alembic", "upgrade", "head"], cwd=BACKEND, check=True)
+
     processes: list[tuple[str, subprocess.Popen]] = [
         (
             "api",

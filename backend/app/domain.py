@@ -295,12 +295,13 @@ class CharacterImage(Base):
 
 
 class ImportRecord(Base):
-    """抖音链接导入记录：分别记录视频/音频获取结果，允许部分成功后重试。"""
+    """多平台素材导入记录，保存区间及服务选择，支持部分成功重试。"""
 
     __tablename__ = "import_records"
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     kind: Mapped[str] = mapped_column(String(30), default="douyin")
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
     url: Mapped[str] = mapped_column(String(2000))
     status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|succeeded|partial|failed
     results: Mapped[list] = mapped_column(JSON, default=list)

@@ -88,8 +88,10 @@ def test_character_images_flow(client, scheduler):
 
 
 def test_douyin_import_partial_and_retry(client, scheduler):
+    client.post("/api/v1/providers", json={"capability": "media_import", "adapter_type": "mock_media_import",
+                "name": "模拟测试", "config": {}, "is_default": True})
     # failvideo：视频部分模拟失败，音频成功 → partial
-    create = client.post("/api/v1/imports", json={"url": "https://v.douyin.example/failvideo"})
+    create = client.post("/api/v1/imports", json={"name": "测试素材", "url": "https://v.douyin.example/failvideo"})
     assert create.status_code == 202
     scheduler.run_once()
     scheduler._wait_in_flight()
@@ -105,7 +107,7 @@ def test_douyin_import_partial_and_retry(client, scheduler):
     assert retry.status_code == 202
 
     # 正常链接：全部成功
-    client.post("/api/v1/imports", json={"url": "https://v.douyin.example/ok"})
+    client.post("/api/v1/imports", json={"name": "测试素材", "url": "https://v.douyin.example/ok"})
     scheduler.run_once()
     scheduler._wait_in_flight()
     imports = client.get("/api/v1/imports").json()

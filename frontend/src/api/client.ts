@@ -166,8 +166,8 @@ export const api = {
   assetContentUrl: (id: string) => `${BASE}/assets/${id}/content`,
 
   listImports: () => request<ImportRecord[]>('/imports'),
-  createImport: (url: string) =>
-    request<{ import_job_id: string }>('/imports', { method: 'POST', body: JSON.stringify({ url }) }),
+  createImport: (url: string, options: { name: string; kind: string; start?: string; end?: string; fast?: boolean; page?: number }) =>
+    request<{ import_job_id: string }>('/imports', { method: 'POST', body: JSON.stringify({ url, ...options }) }),
   retryImport: (id: string) =>
     request<{ import_job_id: string }>(`/imports/${id}/retry`, { method: 'POST' }),
 

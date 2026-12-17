@@ -96,9 +96,10 @@ def image_generation_handler(ctx: JobContext) -> dict:
         }
 
 
-# ---------- M1：抖音链接导入（模拟解析） ----------
+# ---------- 多平台链接导入（保留旧作业类型以兼容历史任务） ----------
 
 
+@register_handler("media_import", idempotent_local=True)
 @register_handler("douyin_import", idempotent_local=True)
 def douyin_import_handler(ctx: JobContext) -> dict:
     from .services_assets import register_asset_file
@@ -120,43 +121,89 @@ def douyin_import_handler(ctx: JobContext) -> dict:
         config_row = get_provider(session, Capability.media_import, payload.get("provider_config_id"))
         config_id = config_row.id
 
-    # 阶段 B：调用解析适配器（事务外，可能涉及下载/转码）
+        existing_video = None
+        if "video" in previous and "audio" not in previous:
+            video_asset = session.get(Asset, previous["video"]["asset_id"])
+            if video_asset and asset_path(ctx.storage_root, video_asset).is_file():
+                existing_video = str(asset_path(ctx.storage_root, video_asset))
+        options = dict(record.options or {})
+        options.setdefault("name", "历史导入素材")
+        platform = record.kind
+        record.status = "running"
+        session.commit()
+
+    # 下载和转码均在事务外；独立进程支持取消及超时。
     with ctx.session_factory() as session:
         provider = build_provider(session.get(ProviderConfig, config_id))
     workdir = ctx.storage_root / "jobs" / ctx.job_id
-    result = provider.parse(url, workdir)
+    from .jobs_registry import JobCancelled
+    try:
+        if provider.adapter_type == "download_factory":
+            result = provider.parse(url, workdir, options=options, platform=platform,
+                                    cancel_check=ctx.cancel_check, existing_video=existing_video)
+        else:
+            result = provider.parse(url, workdir)
+    except JobCancelled:
+        with ctx.session_factory() as session:
+            record = session.get(ImportRecord, record_id)
+            record.status = "cancelled"
+            session.commit()
+        raise
+    except Exception as exc:
+        # 不将可能带认证信息的第三方错误原文发回界面。
+        result = {"errors": [{"type": kind, "error": str(exc) if isinstance(exc, ProviderError) else "素材导入失败，请检查依赖、网络、链接和时间区间"}
+                             for kind in ("video", "audio")]}
 
-    # 阶段 C：登记产物并更新记录
+    if ctx.cancel_check():
+        with ctx.session_factory() as session:
+            session.get(ImportRecord, record_id).status = "cancelled"
+            session.commit()
+        raise JobCancelled("已取消素材导入")
+
     with ctx.session_factory() as session:
         record = session.get(ImportRecord, record_id)
-        if record is None:
-            raise ProviderError("导入记录不存在")
-        new_results: list[dict] = []
-        for item_type in ("video", "audio"):
-            part = result.get(item_type)
-            if part is None:
-                error = next(
-                    (e.get("error") for e in result.get("errors", []) if e.get("type") == item_type),
-                    "未返回结果",
-                )
-                if item_type in previous:
-                    new_results.append({"type": item_type, "asset_id": previous[item_type]["asset_id"]})
-                    continue
-                new_results.append({"type": item_type, "error": error})
+        new_results = []
+        parts = [(kind, result.get(kind)) for kind in ("video", "audio")]
+        if result.get("images"):
+            parts = [(f"image:{i}", part) for i, part in enumerate(result["images"])]
+            parts += [(e["type"], None) for e in result.get("errors", []) if e.get("type", "").startswith("image:")]
+        for item_type, part in parts:
+            if item_type in previous:
+                new_results.append(previous[item_type])
                 continue
-            asset = register_asset_file(
-                session, ctx.storage_root, Path(part["path"]),
-                f"imported_{item_type}{'.mp4' if item_type == 'video' else '.wav'}",
-                kind=item_type, source="douyin_import", source_url=url,
-            )
-            new_results.append({"type": item_type, "asset_id": asset.id})
-
+            kind = "image" if item_type.startswith("image:") else item_type
+            if part:
+                try:
+                    path = Path(part["path"])
+                    if not path.resolve().is_relative_to(workdir.resolve()) or path.is_symlink():
+                        raise ProviderError("下载结果路径异常")
+                    name = options["name"]
+                    if kind == "image" and len(result.get("images", [])) > 1:
+                        name += f"_{int(item_type.split(':')[1]) + 1:02d}"
+                    filename = name + path.suffix.lower()
+                    asset = register_asset_file(session, ctx.storage_root, path, filename,
+                                                kind=kind, source=f"{platform}_import", source_url=url,
+                                                preserve_filename=True)
+                    new_results.append({"type": item_type, "asset_id": asset.id})
+                    continue
+                except Exception:
+                    error = "下载产物入库失败，请检查媒体文件与可用磁盘空间"
+            else:
+                error = next((e.get("error") for e in result.get("errors", [])
+                              if e.get("type") == item_type), "未返回结果")
+            new_results.append({"type": item_type, "error": error})
+        # 图集重试时也保留此前成功的图片。
+        known = {item["type"] for item in new_results}
+        new_results.extend(item for key, item in previous.items() if key not in known)
         record.results = new_results
         has_error = any(item.get("error") for item in new_results)
         has_ok = any(item.get("asset_id") for item in new_results)
         record.status = "succeeded" if has_ok and not has_error else ("partial" if has_ok else "failed")
         session.flush()
-        return {"status": record.status, "results": new_results}
+        status = record.status
+    if status == "failed":
+        raise ProviderError("素材导入失败，请查看导入记录中的原因")
+    return {"status": status, "results": new_results}
 
 
 # ---------- M2：歌曲分析 ----------

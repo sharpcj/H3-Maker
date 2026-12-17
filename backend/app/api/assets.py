@@ -300,7 +300,7 @@ def list_imports(session: Session = SessionDep):
 
 @router.post("/imports", status_code=202, tags=["imports"])
 def create_import_endpoint(body: schemas.ImportCreate, session: Session = SessionDep):
-    _record, job = create_import(session, body.url, body.kind)
+    _record, job = create_import(session, **body.model_dump(exclude_unset=True))
     return {"import_job_id": job.id, "status": job.status}
 
 
@@ -369,5 +369,5 @@ def _asset_out(a: Asset) -> dict:
 def _import_out(r: ImportRecord) -> dict:
     return {
         "id": r.id, "kind": r.kind, "url": r.url, "status": r.status,
-        "results": r.results, "created_at": r.created_at,
+        "results": r.results, "options": r.options, "created_at": r.created_at,
     }

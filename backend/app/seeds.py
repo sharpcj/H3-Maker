@@ -1,4 +1,4 @@
-"""默认服务配置种子：为每个能力提供一个 mock 默认配置（幂等）。
+"""默认服务配置种子：媒体导入使用 DownloadFactory，其他能力暂用 Mock（幂等）。
 
 真实服务接入后在设置中新增配置并切换默认，mock 配置保留作契约测试。
 """
@@ -42,4 +42,19 @@ def ensure_default_provider_configs(session: Session) -> int:
             )
         )
         created += 1
+    # 升级旧安装：保留 Mock 配置用于测试，仅替换其默认媒体导入能力；不改用户自定义默认服务。
+    real = session.scalar(select(ProviderConfig).where(
+        ProviderConfig.capability == "media_import", ProviderConfig.adapter_type == "download_factory"))
+    if real is None:
+        real = ProviderConfig(capability="media_import", adapter_type="download_factory",
+                              name="DownloadFactory · 抖音 / B站 / YouTube", config={}, is_default=False)
+        session.add(real)
+        session.flush()
+        created += 1
+        current = session.scalar(select(ProviderConfig).where(
+            ProviderConfig.capability == "media_import", ProviderConfig.is_default.is_(True)))
+        if current is None or current.adapter_type == "mock_media_import":
+            if current:
+                current.is_default = False
+            real.is_default = True
     return created

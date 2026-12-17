@@ -108,6 +108,7 @@ export function PageHeader({
 /** 任务类型的中文标签 */
 export const JOB_KIND_LABELS: Record<string, string> = {
   mock_generation: '模拟生成',
+  media_import: '链接素材导入',
   image_generation: '图片生成',
   douyin_import: '抖音导入',
   song_analysis: '歌曲分析',

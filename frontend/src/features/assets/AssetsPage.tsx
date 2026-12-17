@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { FilmIcon, LinkIcon, RefreshCwIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -16,6 +16,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import {
   Select,
   SelectContent,
@@ -47,6 +49,46 @@ const IMPORT_STATUS: Record<string, string> = {
   succeeded: 'succeeded',
   partial: 'partial',
   failed: 'failed',
+  cancelled: 'cancelled',
+}
+
+const TIME_VALUES = Array.from({ length: 100 }, (_, value) => String(value).padStart(2, '0'))
+
+function timeSeconds(value: string) {
+  const [hours, minutes, seconds] = value.split(':').map(Number)
+  return hours * 3600 + minutes * 60 + seconds
+}
+
+function TimeSelect({ label, value, onChange, disabled = false, invalid = false }: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  disabled?: boolean
+  invalid?: boolean
+}) {
+  const parts = value.split(':')
+  return (
+    <fieldset className="min-w-0 space-y-2" disabled={disabled}>
+      <legend className="text-sm font-medium">{label}</legend>
+      <div className="flex items-center gap-2">
+        {['时', '分', '秒'].map((unit, index) => (
+          <label key={unit} className="flex min-w-0 items-center gap-1 text-sm text-muted-foreground">
+            <select aria-label={`${label}（${unit}）`} value={parts[index]}
+              aria-invalid={invalid} aria-describedby={invalid ? 'import-range-error' : undefined}
+              className="h-9 min-w-0 rounded-md border border-input bg-background px-2 text-sm text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+              onChange={event => {
+                const next = [...parts]
+                next[index] = event.target.value
+                onChange(next.join(':'))
+              }}>
+              {TIME_VALUES.map(option => <option key={option} value={option}>{option}</option>)}
+            </select>
+            {unit}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
 }
 
 export function AssetsPage() {
@@ -56,12 +98,35 @@ export function AssetsPage() {
   const { data: imports } = useImports()
   const fileRef = useRef<HTMLInputElement>(null)
   const [importUrl, setImportUrl] = useState('')
+  const [platform, setPlatform] = useState('douyin')
+  const [importName, setImportName] = useState('')
+  const [start, setStart] = useState('00:00:00')
+  const [end, setEnd] = useState('00:00:15')
+  const [douyinClip, setDouyinClip] = useState(false)
+  const [douyinStart, setDouyinStart] = useState('00:00:00')
+  const [douyinEnd, setDouyinEnd] = useState('00:00:15')
+  const [page, setPage] = useState('')
+  const [fast, setFast] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
   const [preview, setPreview] = useState<{ id: string; kind: string; name: string } | null>(null)
+
+  const needsClip = platform === 'bilibili' || platform === 'youtube'
+  const useRange = needsClip || douyinClip
+  const startSeconds = timeSeconds(needsClip ? start : douyinStart)
+  const endSeconds = timeSeconds(needsClip ? end : douyinEnd)
+  const invalidRange = useRange && endSeconds <= startSeconds
+  const canImport = Boolean(importUrl.trim() && importName.trim() && !submitting && !invalidRange)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['assets'] })
     queryClient.invalidateQueries({ queryKey: ['imports'] })
   }
+
+  useEffect(() => {
+    if (imports?.some(record => record.results.some(item => item.asset_id))) {
+      queryClient.invalidateQueries({ queryKey: ['assets'] })
+    }
+  }, [imports, queryClient])
 
   const handleUpload = async (file: File) => {
     try {
@@ -73,13 +138,19 @@ export function AssetsPage() {
   }
 
   const handleImport = async () => {
-    if (!importUrl.trim()) return
+    if (!canImport) return
+    setSubmitting(true)
     try {
-      await api.createImport(importUrl.trim())
+      await api.createImport(importUrl.trim(), { name: importName.trim(), kind: platform,
+        ...(useRange ? { start: String(startSeconds), end: String(endSeconds), fast: needsClip && fast } : {}),
+        ...(page && platform === 'bilibili' ? { page: Number(page) } : {}) })
       setImportUrl('')
+      setImportName('')
       invalidate()
     } catch (importError) {
       alert(errorMessage(importError))
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -112,24 +183,64 @@ export function AssetsPage() {
           <CardTitle>链接导入</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
+          <fieldset className="flex flex-wrap gap-3" aria-label="导入平台">
+            {[
+              { value: 'douyin', label: '抖音' },
+              { value: 'bilibili', label: 'B站' },
+              { value: 'youtube', label: 'YouTube' },
+            ].map(item => (
+              <label key={item.value} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-4 py-2 text-sm transition-colors ${platform === item.value ? 'border-primary bg-primary/5 text-primary' : 'border-border hover:bg-muted'}`}>
+                <input type="radio" name="import-platform" value={item.value}
+                  checked={platform === item.value} onChange={() => setPlatform(item.value)}
+                  className="size-4 accent-primary" />
+                {item.label}
+              </label>
+            ))}
+          </fieldset>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               <LinkIcon className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
               <Input
                 value={importUrl}
                 onChange={(event) => setImportUrl(event.target.value)}
-                placeholder="粘贴抖音链接…"
+                placeholder="粘贴抖音分享文案、B站或 YouTube 链接…"
                 className="pl-9"
                 onKeyDown={(event) => event.key === 'Enter' && handleImport()}
               />
             </div>
-            <Button onClick={handleImport} disabled={!importUrl.trim()}>
-              链接导入
+          </div>
+          {platform === 'douyin' && <div className="flex items-center gap-2">
+            <Switch id="douyin-clip" checked={douyinClip} onCheckedChange={setDouyinClip} />
+            <Label htmlFor="douyin-clip">截取片段（关闭时下载完整视频）</Label>
+          </div>}
+          <div className="grid gap-4 lg:grid-cols-3">
+            <TimeSelect label="开始时间" value={needsClip ? start : douyinStart}
+              onChange={needsClip ? setStart : setDouyinStart} disabled={!useRange} invalid={invalidRange} />
+            <TimeSelect label="结束时间" value={needsClip ? end : douyinEnd}
+              onChange={needsClip ? setEnd : setDouyinEnd} disabled={!useRange} invalid={invalidRange} />
+            {platform === 'bilibili' && <div className="space-y-2"><Label htmlFor="clip-page">分P（可选）</Label>
+              <Input id="clip-page" type="number" min="1" step="1" value={page} onChange={e => setPage(e.target.value)} placeholder="沿用链接中的 p" /></div>}
+          </div>
+          {invalidRange && <p id="import-range-error" className="text-sm text-destructive" role="alert">结束时间必须大于开始时间，请重新选择。</p>}
+          {needsClip && <div className="flex items-center gap-2">
+            <Switch id="clip-fast" checked={fast} onCheckedChange={setFast} />
+            <Label htmlFor="clip-fast">快速切割（关键帧附近，可能不精确）</Label>
+          </div>}
+          <p className="text-xs text-muted-foreground">
+            抖音默认下载完整视频并分离音频；开启“截取片段”后按所选时间本地剪切，再分离音频并删除原片。B站和 YouTube 默认截取 00:00:00–00:00:15，可修改。视频与分离音频按填写名称分别保存为 .mp4 和 .wav；图集多张图片按名称编号。B站短链请先展开。
+          </p>
+          <div className="flex items-end gap-3">
+            <div className="min-w-0 flex-1 space-y-2">
+              <Label htmlFor="import-name">名称（必填，不含扩展名）</Label>
+              <Input id="import-name" required maxLength={180} value={importName}
+                onChange={e => setImportName(e.target.value)}
+                onKeyDown={event => event.key === 'Enter' && handleImport()}
+                placeholder="例如：舞台表演，保存为舞台表演.mp4 和舞台表演.wav" />
+            </div>
+            <Button className="shrink-0" onClick={handleImport} disabled={!canImport}>
+              {submitting ? '提交中…' : '解析导入'}
             </Button>
           </div>
-          <p className="text-xs text-muted-foreground">
-            链接导入通过媒体导入适配器解析（当前为模拟实现），视频与音频分别登记，失败项可单独重试。
-          </p>
 
           {imports && imports.length > 0 && (
             <ul className="divide-y divide-slate-100 rounded-lg border text-sm">
@@ -137,11 +248,12 @@ export function AssetsPage() {
                 <li key={record.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
                   <div className="min-w-0">
                     <p className="truncate text-slate-600">{record.url}</p>
-                    <p className="text-xs text-slate-400">
-                      {record.results
-                        .map((item) => (item.error ? `${item.type}: ${item.error}` : `${item.type}: 已登记`))
-                        .join(' · ')}
-                    </p>
+                    {record.results.some(item => item.asset_id) && <p className="text-xs text-muted-foreground">
+                      {record.results.filter(item => item.asset_id).map(item => `${item.type}: 已登记`).join(' · ')}
+                    </p>}
+                    {Array.from(new Set(record.results.filter(item => item.error).map(item => item.error))).map(message => (
+                      <p key={message} className="mt-1 break-words text-sm text-destructive" role="alert">{message}</p>
+                    ))}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <StatusBadge status={IMPORT_STATUS[record.status] ?? 'queued'} />
@@ -150,8 +262,12 @@ export function AssetsPage() {
                         variant="ghost"
                         size="sm"
                         onClick={async () => {
-                          await api.retryImport(record.id)
-                          invalidate()
+                          try {
+                            await api.retryImport(record.id)
+                            invalidate()
+                          } catch (retryError) {
+                            alert(errorMessage(retryError))
+                          }
                         }}
                       >
                         <RefreshCwIcon />
@@ -187,7 +303,7 @@ export function AssetsPage() {
             <EmptyState
               icon={<FilmIcon className="size-5" />}
               title="暂无素材"
-              description="上传音频或视频，或通过链接导入抖音内容。"
+              description="上传音频或视频，或通过链接导入抖音、B站、YouTube 素材。"
             />
           )}
           {data && data.items.length > 0 && (

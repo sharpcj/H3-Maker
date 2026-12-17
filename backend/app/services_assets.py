@@ -42,6 +42,7 @@ def register_asset_file(
     kind: str | None = None,
     source: str = "upload",
     source_url: str | None = None,
+    preserve_filename: bool = False,
 ) -> Asset:
     """把已落盘的临时文件登记为受管资产：校验和 → 探测 → 移入受管目录。"""
     if kind is None:
@@ -63,7 +64,7 @@ def register_asset_file(
     dest_dir = storage_root / "assets" / asset_id
     dest_dir.mkdir(parents=True, exist_ok=True)
     suffix = Path(original_name).suffix.lower() or (".wav" if kind == "audio" else ".mp4" if kind == "video" else ".png")
-    dest = dest_dir / f"original{suffix}"
+    dest = dest_dir / (Path(original_name).name if preserve_filename else f"original{suffix}")
 
     digest = hashlib.sha256()
     with src_path.open("rb") as fin, dest.open("wb") as fout:
@@ -208,21 +209,44 @@ def delete_character_image(session: Session, image: CharacterImage) -> None:
 # ---------- 导入 ----------
 
 
-def create_import(session: Session, url: str, kind: str = "douyin") -> tuple[ImportRecord, Job]:
-    record = ImportRecord(kind=kind, url=url.strip(), status=JobStatus.queued.value)
+def create_import(session: Session, url: str, kind: str = "auto", **options) -> tuple[ImportRecord, Job]:
+    from .providers import Capability, get_provider, build_provider
+    from .providers.download_factory import normalize_input, validate_options, validate_name
+    try:
+        options['name'] = validate_name(str(options.get('name') or ''))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail={"code": "invalid_name", "message": str(exc)}) from exc
+    config = get_provider(session, Capability.media_import, options.get("provider_config_id"))
+    if config.capability != Capability.media_import.value:
+        raise HTTPException(status_code=422, detail={"code": "invalid_provider", "message": "请选择媒体导入服务"})
+    if config.adapter_type == "download_factory":
+        try:
+            kind, url = normalize_input(url, kind)
+            options = {**validate_options(options, kind), "provider_config_id": config.id}
+            build_provider(config)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail={"code": "invalid_import", "message": str(exc)}) from exc
+    else:
+        options["provider_config_id"] = config.id
+    record = ImportRecord(kind=kind, url=url.strip(), options=options, status=JobStatus.queued.value)
     session.add(record)
     session.flush()
-    job = Job(
-        kind="douyin_import",
-        status=JobStatus.queued.value,
-        payload={"import_id": record.id, "url": record.url, "retry": False},
-    )
+    job = Job(kind="media_import", status=JobStatus.queued.value,
+              payload={"import_id": record.id, "retry": False,
+                       "provider_config_id": config.id})
     session.add(job)
     session.flush()
     return record, job
 
 
 def retry_import(session: Session, record: ImportRecord) -> tuple[ImportRecord, Job]:
+    active = session.scalar(select(Job.id).where(
+        Job.kind.in_(["media_import", "douyin_import"]),
+        Job.status.in_(["queued", "running", "waiting_external"]),
+        Job.payload["import_id"].as_string() == record.id,
+    ))
+    if active:
+        raise HTTPException(status_code=409, detail={"code": "import_active", "message": "导入任务仍在执行"})
     failed = [item for item in (record.results or []) if item.get("error")]
     if not failed:
         raise HTTPException(
@@ -231,9 +255,10 @@ def retry_import(session: Session, record: ImportRecord) -> tuple[ImportRecord, 
         )
     record.status = JobStatus.queued.value
     job = Job(
-        kind="douyin_import",
+        kind="media_import",
         status=JobStatus.queued.value,
-        payload={"import_id": record.id, "url": record.url, "retry": True},
+        payload={"import_id": record.id, "retry": True,
+                 "provider_config_id": (record.options or {}).get("provider_config_id")},
     )
     session.add(job)
     session.flush()
