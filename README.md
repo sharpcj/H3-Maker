@@ -17,6 +17,8 @@
 
 **M4 发布（已完成）**：平台账号管理、发布门禁（自动检查通过 + 人工确认 + 重复发布拦截）、发布任务与结果记录（本地 JSON 模拟）。
 
+**交付后增强**：前端引入 shadcn/ui 视觉重构（左侧栏 + 全宽自适应布局）；角色参考图支持分组（如舞台照 / 生活照分开管理，上传与生成可直接落入分组）；数据备份与恢复工具（一致性备份 + 文件清单 + 恢复校验）。
+
 > 外部服务（MiniMax H3、抖音 CLI 等）按 PRD §10 以模拟适配器实现（ffmpeg 生成媒体、本地文件发布结果），接口遵循统一的 Provider Protocol，真实适配器可后续插入。
 
 ## 技术栈
@@ -51,7 +53,7 @@ backend/           FastAPI 后端
   app/             api / db / domain / services / scheduler / jobs_registry / storage / config
   migrations/      Alembic 迁移
   tests/           pytest（API、调度器）
-scripts/           dev.py（开发）/ start.py（本地发布）/ smoke.py（冒烟）
+scripts/           dev.py（开发）/ start.py（本地发布）/ smoke.py（冒烟）/ backup.py（备份恢复）
 docs/              需求与技术方案文档
 data/              运行时数据（SQLite、受管文件、日志；已 gitignore）
 ```
@@ -59,8 +61,26 @@ data/              运行时数据（SQLite、受管文件、日志；已 gitign
 ## 验证
 
 ```bash
-cd backend && uv run pytest        # 后端测试（含 M1–M4 全链路工作流测试）
+cd backend && uv run pytest        # 后端测试（含 M1–M4 全链路工作流与备份恢复测试）
 cd frontend && pnpm build          # 前端类型检查与构建
 uv run python ../scripts/smoke.py # 垂直骨架冒烟测试（在 backend/ 下运行）
 uv run python ../scripts/e2e_live.py  # 对运行中服务的 M1–M4 全链路 E2E
 ```
+
+## 备份与恢复
+
+数据 = `data/app.db`（SQLite）+ 受管文件目录（`assets/` `projects/` `jobs/` `renders/`）。
+备份使用 SQLite Online Backup API 生成一致性快照（服务运行中也可安全执行），并同步文件清单：
+
+```bash
+cd backend
+uv run python ../scripts/backup.py                    # 备份到 data/backups/<时间戳>/，保留最近 7 份
+uv run python ../scripts/backup.py --dest /path/backup-20261217 --keep 5
+uv run python ../scripts/backup.py --restore data/backups/<时间戳>   # 恢复并校验
+uv run python ../scripts/backup.py --restore DIR --target OTHER --force  # 恢复到其他目录
+```
+
+- 每份备份含 `manifest.json`：受管文件清单（相对路径 + sha256 + 大小）、数据库指纹、Alembic 迁移版本
+- 恢复后逐条用库内 checksum 校验资产文件完整性，输出 `{ok, assets_checked, mismatches}`；不通过时退出码为 1
+- 目标数据目录有运行中的服务时会拒绝恢复（需 `--force` 强行覆盖）
+- 版本迁移说明：备份清单记录迁移版本，恢复即回到该版本结构；跨版本迁移仍用 `uv run alembic upgrade head`
