@@ -101,6 +101,29 @@ export interface CharacterImageGroup {
   created_at: string
 }
 
+// ---------- 视频生成任务（任务中心） ----------
+
+export type VideoTaskStage =
+  | 'audio_analysis'
+  | 'shot_breakdown'
+  | 'video_generation'
+  | 'video_composition'
+  | 'subtitle_generation'
+  | 'publish'
+  | 'completed'
+
+export interface VideoTask {
+  project_id: string
+  project_name: string
+  project_status: string
+  stage: VideoTaskStage
+  updated_at: string
+  shots?: number
+  selected?: number
+  render_status?: string
+  render_error?: string | null
+}
+
 export interface CharacterImage {
   id: string
   asset_id: string

@@ -414,6 +414,9 @@ class Render(Base):
     video_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     specs: Mapped[dict] = mapped_column(JSON, default=dict)
+    # 渲染内部阶段：composition（视频合成）/ subtitles（字幕生成），
+    # 值为 pending|running|succeeded|skipped|failed，供任务中心展示流水线阶段
+    phases: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="queued")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

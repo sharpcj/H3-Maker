@@ -9,7 +9,18 @@ from sqlalchemy.orm import Session
 from .. import schemas, services
 from ..config import Settings
 from ..db import Database
-from ..domain import Job, JobStatus, WorkflowRun
+from ..domain import (
+    AnalysisRevision,
+    Job,
+    JobStatus,
+    LyricsRevision,
+    Project,
+    PublishRun,
+    Render,
+    ShotOutput,
+    StoryboardRevision,
+    WorkflowRun,
+)
 from ..jobs_registry import registered_kinds
 
 router = APIRouter()
@@ -173,6 +184,117 @@ def cancel_job(job_id: str, session: Session = SessionDep):
     if job is None:
         raise HTTPException(status_code=404, detail={"code": "not_found", "message": "任务不存在"})
     return _job_out(services.cancel_job(session, job))
+
+
+# ---------- 视频生成任务（任务中心视图） ----------
+
+# 任务 = 视频生成；状态 = 生成流水线的各个阶段
+VIDEO_TASK_STAGES = [
+    "audio_analysis",
+    "shot_breakdown",
+    "video_generation",
+    "video_composition",
+    "subtitle_generation",
+    "publish",
+    "completed",
+]
+
+
+def _video_task_stage(session: Session, project_id: str) -> tuple[str, dict]:
+    """从持久化产物派生视频生成任务的当前阶段（第一个未完成的阶段）。"""
+    analysis = session.scalar(
+        select(AnalysisRevision)
+        .where(AnalysisRevision.project_id == project_id)
+        .order_by(AnalysisRevision.created_at.desc())
+        .limit(1)
+    )
+    lyrics = session.scalar(
+        select(LyricsRevision)
+        .where(LyricsRevision.project_id == project_id)
+        .limit(1)
+    )
+    # 歌曲分析可跳过（如纯音乐直接贴歌词）：已有歌词或分镜即视为已过该阶段
+    if analysis is None and lyrics is None:
+        return "audio_analysis", {}
+
+    storyboard = session.scalar(
+        select(StoryboardRevision)
+        .where(StoryboardRevision.project_id == project_id)
+        .order_by(StoryboardRevision.created_at.desc())
+        .limit(1)
+    )
+    if storyboard is None:
+        return "shot_breakdown", {}
+
+    shots = list(storyboard.shots)
+    outputs_by_shot: dict[str, list] = {}
+    shot_ids = [shot.id for shot in shots]
+    if shot_ids:
+        for output in session.execute(
+            select(ShotOutput).where(ShotOutput.shot_id.in_(shot_ids))
+        ).scalars():
+            outputs_by_shot.setdefault(output.shot_id, []).append(output)
+    selected = sum(
+        1 for shot in shots
+        if any(output.is_selected for output in outputs_by_shot.get(shot.id, []))
+    )
+    if not shots or selected < len(shots):
+        return "video_generation", {"shots": len(shots), "selected": selected}
+
+    render = session.scalar(
+        select(Render)
+        .where(Render.project_id == project_id)
+        .order_by(Render.created_at.desc())
+        .limit(1)
+    )
+    detail: dict = {"shots": len(shots), "selected": selected}
+    if render is None:
+        return "video_composition", detail
+    detail["render_status"] = render.status
+    detail["render_error"] = render.error
+    phases = render.phases or {}
+
+    if render.status == "succeeded":
+        if phases.get("subtitles") not in ("succeeded", "skipped"):
+            return "subtitle_generation", detail
+        published = session.scalar(
+            select(PublishRun)
+            .join(Render, PublishRun.render_id == Render.id)
+            .where(Render.project_id == project_id, PublishRun.status == "succeeded")
+            .limit(1)
+        )
+        return ("completed" if published is not None else "publish"), detail
+
+    if render.status in ("queued", "running"):
+        stage = "subtitle_generation" if phases.get("composition") == "succeeded" else "video_composition"
+        return stage, detail
+
+    # failed / cancelled：按阶段标记回退到已到达的阶段
+    if phases.get("subtitles") == "succeeded":
+        return "publish", detail
+    if phases.get("composition") == "succeeded":
+        return "subtitle_generation", detail
+    return "video_composition", detail
+
+
+@router.get("/video-tasks", tags=["system"])
+def list_video_tasks(session: Session = SessionDep):
+    """任务中心：每个项目一条视频生成任务，状态为生成流水线阶段。"""
+    projects = session.execute(select(Project).order_by(Project.created_at.desc())).scalars().all()
+    items = []
+    for project in projects:
+        stage, detail = _video_task_stage(session, project.id)
+        items.append(
+            {
+                "project_id": project.id,
+                "project_name": project.name,
+                "project_status": project.status,
+                "stage": stage,
+                "updated_at": project.updated_at,
+                **detail,
+            }
+        )
+    return {"items": items, "stages": VIDEO_TASK_STAGES}
 
 
 # ---------- 序列化 ----------

@@ -79,6 +79,16 @@ export function useCancelJob() {
   })
 }
 
+// ---------- 视频生成任务（任务中心） ----------
+
+export function useVideoTasks() {
+  return useQuery({
+    queryKey: ['video-tasks'],
+    queryFn: api.listVideoTasks,
+    refetchInterval: ACTIVE_REFRESH_MS,
+  })
+}
+
 // ---------- M1 ----------
 
 export function useCharacters() {

@@ -191,6 +191,37 @@ def _hex_to_ass_colour(hex_colour: str) -> str:
     return f"&H{b}{g}{r}00&"
 
 
+def _mark_phases(session_factory, render_id: str, **updates: str) -> None:
+    """短事务更新渲染内部阶段（composition / subtitles），供任务中心展示流水线。"""
+    with session_factory() as session:
+        render = session.get(Render, render_id)
+        if render is None:
+            return
+        phases = dict(render.phases or {})
+        phases.update(updates)
+        render.phases = phases
+        session.flush()
+
+
+def _mark_failed_render(session_factory, render_id: str, exc: BaseException) -> None:
+    """渲染失败时把进行中的阶段标为 failed，并落渲染记录状态。"""
+    with session_factory() as session:
+        render = session.get(Render, render_id)
+        if render is None:
+            return
+        phases = dict(render.phases or {})
+        running = [key for key, value in phases.items() if value == "running"]
+        if running:
+            phases[running[-1]] = "failed"
+        else:
+            phases.setdefault("composition", "failed")
+        render.phases = phases
+        render.status = "failed"
+        render.error = f"{type(exc).__name__}: {exc}"[:2000]
+        render.finished_at = utcnow()
+        session.flush()
+
+
 @register_handler("composition_render", idempotent_local=True)
 def composition_render_handler(ctx: JobContext) -> dict:
     from .services_assets import register_asset_file
@@ -239,7 +270,7 @@ def composition_render_handler(ctx: JobContext) -> dict:
         spec = composition.output_spec or {}
         style = composition.subtitle_style or {}
 
-    # 阶段 B：FFmpeg 合成（事务外）
+    # 阶段 B1：视频合成（裁剪/拼接/音轨；字幕烧录留给下一阶段）
     width = int(spec.get("width", 1280))
     height = int(spec.get("height", 720))
     fps = int(spec.get("fps", 30))
@@ -277,18 +308,7 @@ def composition_render_handler(ctx: JobContext) -> dict:
         audio_index = None
 
     filter_parts.append("".join(concat_labels) + f"concat=n={len(segment_assets)}:v=1:a=0[vcat]")
-    final_label = "[vcat]"
-    if use_subtitles:
-        srt_path.write_text(build_srt(lyrics.lines or []), encoding="utf-8")
-        font_size = int(style.get("font_size", 24))
-        font_name = str(style.get("font", "Sans")).replace("'", "")
-        primary = _hex_to_ass_colour(style.get("color", "#FFFFFF"))
-        # 第一期：按句显示（当前句即显示句）；逐字/高亮样式以样片验证后再扩展
-        style_str = f"FontName={font_name},FontSize={font_size},PrimaryColour={primary}"
-        filter_parts.append(f"[vcat]subtitles=subtitles.srt:force_style='{style_str}'[vsub]")
-        final_label = "[vsub]"
-
-    args += ["-filter_complex", ";".join(filter_parts), "-map", final_label]
+    args += ["-filter_complex", ";".join(filter_parts), "-map", "[vcat]"]
     video_duration_ms = max(int(seg.get("end_ms", 0)) for seg, _ in segment_assets)
     if audio_index is not None:
         args += ["-map", f"{audio_index}:a"]
@@ -299,15 +319,48 @@ def composition_render_handler(ctx: JobContext) -> dict:
     else:
         args += ["-t", f"{video_duration_ms / 1000:.3f}"]
 
-    # 临时文件写入，校验成功后原子提交（技术方案 7.3）
-    tmp_path = render_dir / "final.tmp.mp4"
-    _run_ffmpeg(args + [str(tmp_path)], cwd=render_dir)
-    try:
-        info = media.probe_media(tmp_path)
-    except media.MediaError as exc:
-        raise ProviderError(f"成片校验失败: {exc}") from exc
+    base_path = render_dir / "base.mp4"
     out_path = render_dir / "final.mp4"
-    tmp_path.replace(out_path)
+    try:
+        _mark_phases(ctx.session_factory, render_id, composition="running")
+        # 临时文件写入，校验成功后原子提交（技术方案 7.3）
+        base_tmp = render_dir / "base.tmp.mp4"
+        _run_ffmpeg(args + [str(base_tmp)], cwd=render_dir)
+        base_tmp.replace(base_path)
+        _mark_phases(ctx.session_factory, render_id, composition="succeeded")
+
+        # 阶段 B2：字幕生成（把 SRT 烧录进无字幕底片）
+        if use_subtitles:
+            srt_path.write_text(build_srt(lyrics.lines or []), encoding="utf-8")
+            font_size = int(style.get("font_size", 24))
+            font_name = str(style.get("font", "Sans")).replace("'", "")
+            primary = _hex_to_ass_colour(style.get("color", "#FFFFFF"))
+            # 第一期：按句显示（当前句即显示句）；逐字/高亮样式以样片验证后再扩展
+            style_str = f"FontName={font_name},FontSize={font_size},PrimaryColour={primary}"
+            sub_args = [
+                "-i", str(base_path),
+                "-filter_complex", f"[0:v]subtitles=subtitles.srt:force_style='{style_str}'[vsub]",
+                "-map", "[vsub]",
+            ]
+            if audio_index is not None:
+                sub_args += ["-map", "0:a", "-c:a", "copy"]
+            else:
+                sub_args += ["-an"]
+            sub_args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+            _mark_phases(ctx.session_factory, render_id, subtitles="running")
+            _run_ffmpeg(sub_args + [str(out_path)], cwd=render_dir)
+            _mark_phases(ctx.session_factory, render_id, subtitles="succeeded")
+        else:
+            base_path.replace(out_path)
+            _mark_phases(ctx.session_factory, render_id, subtitles="skipped")
+
+        try:
+            info = media.probe_media(out_path)
+        except media.MediaError as exc:
+            raise ProviderError(f"成片校验失败: {exc}") from exc
+    except Exception as exc:
+        _mark_failed_render(ctx.session_factory, render_id, exc)
+        raise
 
     # 阶段 C：登记成片（短事务）
     with ctx.session_factory() as session:

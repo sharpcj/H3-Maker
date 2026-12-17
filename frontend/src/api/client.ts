@@ -20,6 +20,7 @@ import type {
   Run,
   RunAccepted,
   StoryboardRevision,
+  VideoTask,
 } from './types'
 
 const BASE = '/api/v1'
@@ -101,6 +102,8 @@ export const api = {
     request<JobPage>(`/jobs${qs(params)}`),
   getJob: (jobId: string) => request<Job>(`/jobs/${jobId}`),
   cancelJob: (jobId: string) => request<Job>(`/jobs/${jobId}/cancel`, { method: 'POST' }),
+  listVideoTasks: () =>
+    request<{ items: VideoTask[]; stages: string[] }>('/video-tasks'),
 
   // ---- M1 ----
   listCharacters: () => request<Character[]>('/characters'),
