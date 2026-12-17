@@ -3,7 +3,13 @@ import { Link } from 'react-router-dom'
 import { ArrowRightIcon, FolderKanbanIcon, PlusIcon } from 'lucide-react'
 
 import { errorMessage, useCreateProject, useProjects } from '@/api/hooks'
-import { Badge, EmptyState, PageHeader } from '@/components/common'
+import {
+  Badge,
+  EmptyState,
+  PageHeader,
+  cardsGridClass,
+  cardLinkClass,
+} from '@/components/common'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -99,9 +105,9 @@ export function ProjectsPage() {
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
 
       {isLoading && (
-        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(16rem,1fr))]">
+        <div className={cardsGridClass}>
           {Array.from({ length: 3 }).map((_, index) => (
-            <Skeleton key={index} className="h-36 rounded-xl" />
+            <Skeleton key={index} className="h-40 rounded-xl" />
           ))}
         </div>
       )}
@@ -115,29 +121,27 @@ export function ProjectsPage() {
       )}
 
       {data && data.items.length > 0 && (
-        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(16rem,1fr))]">
+        <div className={cardsGridClass}>
           {data.items.map((project) => (
-            <Link
-              key={project.id}
-              to={`/projects/${project.id}`}
-              className="group flex flex-col gap-3 rounded-xl border bg-card p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <h2 className="min-w-0 truncate text-base font-semibold group-hover:text-indigo-700">
-                  {project.name}
-                </h2>
-                {project.status === 'archived' ? (
-                  <Badge variant="secondary">已归档</Badge>
-                ) : (
-                  <Badge variant="success">进行中</Badge>
-                )}
-              </div>
-              <p className="line-clamp-2 min-h-10 text-sm text-muted-foreground">
-                {project.goal || '暂无创作目标'}
-              </p>
-              <div className="mt-auto flex items-center justify-between border-t pt-3 text-xs text-slate-400">
-                <span>创建于 {formatTime(project.created_at)}</span>
-                <ArrowRightIcon className="size-4 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-indigo-500" />
+            <Link key={project.id} to={`/projects/${project.id}`} className={cardLinkClass}>
+              <div className="flex flex-col gap-0.5 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="min-w-0 truncate text-sm font-semibold group-hover:text-indigo-700">
+                    {project.name}
+                  </h2>
+                  {project.status === 'archived' ? (
+                    <Badge variant="secondary">已归档</Badge>
+                  ) : (
+                    <Badge variant="success">进行中</Badge>
+                  )}
+                </div>
+                <p className="line-clamp-2 min-h-8 text-xs text-muted-foreground">
+                  {project.goal || '暂无创作目标'}
+                </p>
+                <div className="mt-1 flex items-center justify-between text-[11px] text-slate-400">
+                  <span>创建于 {formatTime(project.created_at)}</span>
+                  <ArrowRightIcon className="size-3.5 text-slate-300 transition-all group-hover:translate-x-0.5 group-hover:text-indigo-500" />
+                </div>
               </div>
             </Link>
           ))}

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { ImagePlusIcon, PlusIcon, UsersRoundIcon } from 'lucide-react'
 
 import { errorMessage, useCharacters, useCreateCharacter } from '@/api/hooks'
-import { Badge, EmptyState, PageHeader } from '@/components/common'
+import { Badge, EmptyState, PageHeader, cardsGridClass, cardLinkClass } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -100,9 +100,9 @@ export function CharactersPage() {
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
 
       {isLoading && (
-        <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]">
+        <div className={cardsGridClass}>
           {Array.from({ length: 5 }).map((_, index) => (
-            <Skeleton key={index} className="h-56 rounded-xl" />
+            <Skeleton key={index} className="h-60 rounded-xl" />
           ))}
         </div>
       )}
@@ -116,7 +116,7 @@ export function CharactersPage() {
       )}
 
       {data && data.length > 0 && (
-        <div className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(11rem,1fr))]">
+        <div className={cardsGridClass}>
           {data.map((character) => {
             const primary =
               character.images.find((img) => img.is_primary) ?? character.images[0]
@@ -124,7 +124,7 @@ export function CharactersPage() {
               <Link
                 key={character.id}
                 to={`/characters/${character.id}`}
-                className="group flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md"
+                className={cardLinkClass}
               >
                 <div className="relative aspect-square w-full overflow-hidden bg-slate-100">
                   {primary ? (
