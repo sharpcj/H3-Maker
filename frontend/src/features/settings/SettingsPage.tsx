@@ -44,7 +44,7 @@ export function SettingsPage() {
         <CardHeader>
           <CardTitle>服务配置</CardTitle>
           <CardDescription>
-            当前注册了模拟适配器；真实服务接入后在此新增配置并切换默认。
+            媒体导入使用 DownloadFactory，音频信息与音量分析在本地完成；其他 AI 与发布能力目前使用模拟适配器。
           </CardDescription>
         </CardHeader>
         <CardContent>
