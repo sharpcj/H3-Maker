@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -80,9 +80,9 @@ def _lock(row, expected: int) -> None:
 
 
 @router.post("/tasks/{task_id}/analysis", status_code=202, tags=["workbench"])
-def start_analysis(task_id: str, session: Session = SessionDep):
+def start_analysis(task_id: str, window_seconds: float = Query(default=.25, ge=.02, le=2), session: Session = SessionDep):
     task = _task(session, task_id)
-    job = _submit_job(session, "song_analysis", {}, task.id)
+    job = _submit_job(session, "song_analysis", {"window_seconds": window_seconds}, task.id)
     return {"job_id": job.id, "status": job.status}
 
 
@@ -182,6 +182,29 @@ def patch_storyboard(revision_id: str, body: schemas.StoryboardPatch, session: S
     if row is None:
         raise _404("分镜不存在")
     _lock(row, body.revision)
+    if body.status == 'confirmed':
+        from .. import audio_processing as audio
+        from ..domain import Asset
+        from ..providers import Capability, build_provider, get_provider
+        task = _task(session, row.task_id)
+        source = session.get(Asset, task.reference_audio_asset_id) if task.reference_audio_asset_id else None
+        if not source:
+            raise _409('missing_audio', '请先选择原曲')
+        capabilities = build_provider(get_provider(session, Capability.video)).capabilities()
+        cursor = 0
+        try:
+            if len({shot.seq for shot in row.shots}) != len(row.shots):
+                raise ValueError('镜头序号不能重复')
+            for shot in row.shots:
+                first, last = audio.frame_span(shot.start_ms, shot.end_ms, shot.start_frame, shot.end_frame)
+                if first != cursor:
+                    raise ValueError('分镜时间轴有空隙或重叠，请按帧调整')
+                audio.generation_seconds(last - first, capabilities, shot.generation_duration_seconds)
+                cursor = last
+            if cursor != audio.audio_frames((source.media_info or {}).get('decoded_duration_ms') or (source.media_info or {}).get('duration_ms') or 0):
+                raise ValueError('分镜需覆盖完整原曲时间轴')
+        except (ValueError, audio.MediaError) as exc:
+            raise _409('invalid_timeline', str(exc)) from exc
     if body.status is not None:
         row.status = body.status
     if body.note is not None:
@@ -201,6 +224,9 @@ def _shot_out(shot: Shot, session: Session) -> dict:
     ).scalars().all()
     return {
         "id": shot.id, "seq": shot.seq, "start_ms": shot.start_ms, "end_ms": shot.end_ms,
+        "start_frame": shot.start_frame, "end_frame": shot.end_frame, "timeline_fps": 24,
+        "generation_duration_seconds": shot.generation_duration_seconds,
+        "drive_audio_asset_id": shot.drive_audio_asset_id, "audio_preparation": shot.audio_preparation,
         "target_duration_ms": shot.target_duration_ms, "scene": shot.scene, "character": shot.character,
         "action": shot.action, "camera": shot.camera, "emotion": shot.emotion,
         "asset_refs": shot.asset_refs, "transition": shot.transition, "revision": shot.revision,
@@ -229,6 +255,24 @@ def patch_shot(shot_id: str, body: schemas.ShotUpdate, session: Session = Sessio
         value = getattr(body, field)
         if value is not None:
             setattr(shot, field, value)
+    from .. import audio_processing as audio
+    start_frame = body.start_frame if body.start_frame is not None else (None if body.start_ms is not None else shot.start_frame)
+    end_frame = body.end_frame if body.end_frame is not None else (None if body.end_ms is not None else shot.end_frame)
+    try:
+        first, last = audio.frame_span(shot.start_ms, shot.end_ms, start_frame, end_frame)
+    except (ValueError, audio.MediaError) as exc:
+        raise _409('invalid_frame_range', str(exc)) from exc
+    shot.start_frame, shot.end_frame = first, last
+    shot.start_ms, shot.end_ms = audio.frame_ms(first), audio.frame_ms(last)
+    shot.target_duration_ms = audio.frame_ms(last - first)
+    if 'generation_duration_seconds' in body.model_fields_set:
+        shot.generation_duration_seconds = body.generation_duration_seconds
+    shot.drive_audio_asset_id = None
+    shot.audio_preparation = {}
+    storyboard = session.get(StoryboardRevision, shot.storyboard_revision_id)
+    if storyboard:
+        storyboard.status = 'draft'
+        storyboard.revision += 1
     shot.revision += 1
     return _shot_out(shot, session)
 
@@ -318,11 +362,13 @@ def create_composition(task_id: str, body: schemas.CompositionCreate, session: S
         select(CompositionRevision).where(CompositionRevision.task_id == task.id)
         .order_by(CompositionRevision.revision.desc()).limit(1)
     )
+    if body.output_spec.get('fps', 24) != 24:
+        raise _409('timeline_fps', '音乐驱动工作流使用 24 FPS 时间轴')
     row = CompositionRevision(
         task_id=task.id,
         timeline=body.timeline,
         subtitle_style=body.subtitle_style,
-        output_spec=body.output_spec,
+        output_spec={**body.output_spec, "fps": 24, "source_audio_asset_id": task.reference_audio_asset_id},
     )
     if current is not None:
         row.revision = current.revision + 1
@@ -493,3 +539,40 @@ def create_publish_run(render_id: str, body: schemas.PublishCreate, session: Ses
     run.job_id = job.id
     services.refresh_task_status(session, render.task_id)
     return {"publish_id": run.id, "job_id": job.id, "status": run.status}
+
+@router.post('/tasks/{task_id}/audio-preparations', status_code=202, tags=['workbench'])
+def start_audio_preparation(task_id: str, session: Session = SessionDep):
+    task = _task(session, task_id)
+    storyboard = session.scalar(select(StoryboardRevision).where(
+        StoryboardRevision.task_id == task.id).order_by(StoryboardRevision.created_at.desc()).limit(1))
+    if not storyboard or storyboard.status != 'confirmed':
+        raise _409('storyboard_not_confirmed', '请先确认分镜')
+    job = _submit_job(session, 'audio_prepare', {}, task.id)
+    return {'job_id': job.id, 'status': job.status}
+
+
+@router.get('/jobs/{job_id}/audio-manifest', tags=['workbench'])
+def audio_manifest(job_id: str, request: Request, session: Session = SessionDep):
+    from fastapi.responses import FileResponse
+    job = session.get(Job, job_id)
+    if not job or job.kind not in ('audio_prepare', 'shot_generation'):
+        raise _404('音频准备任务不存在')
+    name = '分镜记录.json' if job.kind == 'audio_prepare' else None
+    if not name:
+        raise _404('单镜头记录请查看镜头输出的 audio_preparation')
+    path = request.app.state.settings.data_dir / 'jobs' / job.id / 'audio' / name
+    if not path.is_file():
+        raise _404('记录尚未生成')
+    return FileResponse(path, filename=name, media_type='application/json')
+
+
+@router.get('/renders/{render_id}/manifest', tags=['workbench'])
+def render_manifest(render_id: str, request: Request, session: Session = SessionDep):
+    from fastapi.responses import FileResponse
+    render = session.get(Render, render_id)
+    if not render:
+        raise _404('成片不存在')
+    path = request.app.state.settings.data_dir / 'renders' / render.id / '分镜记录.json'
+    if not path.is_file():
+        raise _404('记录尚未生成')
+    return FileResponse(path, filename='分镜记录.json', media_type='application/json')

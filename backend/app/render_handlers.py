@@ -47,6 +47,18 @@ def _run_ffmpeg(args: list[str], cwd: Path | None = None) -> None:
 
 @register_handler("shot_generation", idempotent_local=True)
 def shot_generation_handler(ctx: JobContext) -> dict:
+    try:
+        return _shot_generation_handler(ctx)
+    except Exception as exc:
+        with ctx.session_factory() as session:
+            output = session.scalar(select(ShotOutput).where(ShotOutput.job_id == ctx.job_id))
+            if output:
+                output.status = 'cancelled' if isinstance(exc, JobCancelled) else 'failed'
+                output.actual_info = {**(output.actual_info or {}), 'error': str(exc)}
+        raise
+
+
+def _shot_generation_handler(ctx: JobContext) -> dict:
     from .services_assets import register_asset_file
 
     payload = dict(ctx.payload)
@@ -102,7 +114,21 @@ def shot_generation_handler(ctx: JobContext) -> dict:
     workdir = ctx.storage_root / "jobs" / ctx.job_id
     workdir.mkdir(parents=True, exist_ok=True)
 
+    from .audio_workflow import prepare_shot_audio
+    from . import audio_processing as audio
+    prepared = prepare_shot_audio(ctx, shot_id, provider.capabilities())
+    final_request.update({"audio": "forced", "duration_ms": prepared['generation_seconds'] * 1000,
+                          "fps": audio.FPS, "reference_audio": {
+                              "asset_id": prepared['asset_id'], "path": prepared['path'],
+                              "sample_rate": 32000, "channels": 2},
+                          "timeline": {key: prepared[key] for key in ('start_frame', 'end_frame', 'keep_frames', 'fps')}})
+    with ctx.session_factory() as session:
+        output = session.get(ShotOutput, output_id)
+        output.actual_info = {"audio_preparation": {k: v for k, v in prepared.items() if k != 'path'},
+                              "generation_request": final_request}
     external_id = provider.submit(final_request, workdir)
+    with ctx.session_factory() as session:
+        session.get(ShotOutput, output_id).external_task_id = external_id
     deadline = time.monotonic() + float(payload.get("max_wait_seconds", 180))
     state = "pending"
     query: dict = {}
@@ -119,6 +145,9 @@ def shot_generation_handler(ctx: JobContext) -> dict:
     if state == "failed":
         raise ProviderError(query.get("message", "镜头生成失败"))
     result = provider.fetch_result(external_id)
+    frame_info = audio.video_frames(Path(result['path']))
+    if frame_info['frames_at_24fps'] < prepared['keep_frames']:
+        raise ProviderError('生成视频帧数不足以覆盖分镜，请重新生成')
 
     # 阶段 C：登记产物与结果（短事务）
     with ctx.session_factory() as session:
@@ -132,6 +161,7 @@ def shot_generation_handler(ctx: JobContext) -> dict:
         )
         output.video_asset_id = asset.id
         output.actual_info = {
+            **(output.actual_info or {}), "frames": frame_info,
             "duration_ms": result.get("duration_ms"),
             "width": result.get("width"),
             "height": result.get("height"),
@@ -219,6 +249,14 @@ def _mark_failed_render(session_factory, render_id: str, exc: BaseException) -> 
 
 @register_handler("composition_render", idempotent_local=True)
 def composition_render_handler(ctx: JobContext) -> dict:
+    try:
+        return _composition_render_handler(ctx)
+    except Exception as exc:
+        _mark_failed_render(ctx.session_factory, ctx.payload.get('render_id'), exc)
+        raise
+
+
+def _composition_render_handler(ctx: JobContext) -> dict:
     from .services_assets import register_asset_file
 
     payload = dict(ctx.payload)
@@ -246,12 +284,25 @@ def composition_render_handler(ctx: JobContext) -> dict:
             asset = session.get(Asset, output.video_asset_id)
             if asset is None:
                 raise ProviderError("镜头视频素材缺失")
+            owner_shot = session.get(Shot, output.shot_id)
+            owner_storyboard = session.get(StoryboardRevision, owner_shot.storyboard_revision_id) if owner_shot else None
+            if not owner_storyboard or owner_storyboard.task_id != task_id:
+                raise ProviderError('时间轴引用了其他任务的镜头')
+            prepared = (output.actual_info or {}).get('audio_preparation')
+            if prepared:
+                from .audio_processing import frame_span
+                first, last = frame_span(int(seg.get('start_ms', 0)), int(seg.get('end_ms', 0)),
+                                         seg.get('start_frame'), seg.get('end_frame'))
+                expected_source = (composition.output_spec or {}).get('source_audio_asset_id')
+                if (prepared['start_frame'], prepared['end_frame']) != (first, last) or (expected_source and prepared['source_asset_id'] != expected_source):
+                    raise ProviderError('镜头时间轴或原曲已改变，请重新生成对应镜头')
             segment_assets.append((seg, str(ctx.storage_root / asset.managed_path)))
 
         task = session.get(Task, task_id)
         audio_path = None
-        if task and task.reference_audio_asset_id:
-            audio_asset = session.get(Asset, task.reference_audio_asset_id)
+        source_audio_id = (composition.output_spec or {}).get('source_audio_asset_id') or (task.reference_audio_asset_id if task else None)
+        if source_audio_id:
+            audio_asset = session.get(Asset, source_audio_id)
             if audio_asset:
                 audio_path = str(ctx.storage_root / audio_asset.managed_path)
 
@@ -265,51 +316,59 @@ def composition_render_handler(ctx: JobContext) -> dict:
     # 阶段 B1：视频合成（裁剪/拼接/音轨；字幕烧录留给下一阶段）
     width = int(spec.get("width", 1280))
     height = int(spec.get("height", 720))
-    fps = int(spec.get("fps", 30))
-
-    render_dir = ctx.storage_root / "renders" / render_id
+    from . import audio_processing as audio
+    started = time.monotonic()
+    fps = audio.FPS
+    if width <= 0 or height <= 0 or width % 2 or height % 2:
+        raise ProviderError('合成宽高必须为正偶数')
+    if not audio_path:
+        raise ProviderError('MV 合成必须指定完整原曲音轨')
+    source_info = media.probe_media(Path(audio_path))
+    total_frames = audio.audio_frames((audio_asset.media_info or {}).get('decoded_duration_ms') or source_info.get('duration_ms') or 0)
+    segment_assets.sort(key=lambda item: int(item[0].get('start_ms', 0)))
+    render_dir = ctx.storage_root / 'renders' / render_id
     render_dir.mkdir(parents=True, exist_ok=True)
-    srt_path = render_dir / "subtitles.srt"
-
-    use_subtitles = bool(style.get("enabled")) and lyrics is not None and bool(lyrics.lines)
-
-    args: list[str] = []
-    filter_parts: list[str] = []
-    concat_labels: list[str] = []
+    srt_path = render_dir / 'subtitles.srt'
+    use_subtitles = bool(style.get('enabled')) and lyrics is not None and bool(lyrics.lines)
+    args = []
+    filters = []
+    labels = []
+    records = []
+    cursor = 0
     for i, (seg, path) in enumerate(segment_assets):
-        args += ["-i", path]
-        seg_start = int(seg.get("start_ms", 0))
-        seg_end = int(seg.get("end_ms", 0))
-        seg_dur = max(0.001, (seg_end - seg_start) / 1000)
-        filter_parts.append(
-            f"[{i}:v]trim=0:{seg_dur:.3f},setpts=PTS-STARTPTS,"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps}[v{i}]"
-        )
-        volume = seg.get("volume")
-        if volume is not None:
-            filter_parts.append(f"[v{i}]volume={float(volume)}[va{i}]")
-            concat_labels.append(f"[va{i}]")
-        else:
-            concat_labels.append(f"[v{i}]")
-
-    if audio_path is not None:
-        args += ["-i", audio_path]
-        audio_index = len(segment_assets)
+        first, last = audio.frame_span(int(seg.get('start_ms', 0)), int(seg.get('end_ms', 0)),
+                                       seg.get('start_frame'), seg.get('end_frame'))
+        if first != cursor:
+            raise ProviderError(f'分镜时间轴存在空隙或重叠：期望第 {cursor} 帧，实际第 {first} 帧')
+        if last > total_frames:
+            raise ProviderError('分镜时间轴超出原曲时长')
+        actual = audio.video_frames(Path(path))
+        if actual['frames_at_24fps'] < last - first:
+            raise ProviderError(f'镜头 {i + 1} 的实际画面帧数不足，请重新生成')
+        args += ['-i', path]
+        filters.append(f'[{i}:v]fps={fps},trim=start_frame=0:end_frame={last-first},setpts=PTS-STARTPTS,'
+                       f'scale={width}:{height}:force_original_aspect_ratio=increase,'
+                       f'crop={width}:{height},setsar=1,format=yuv420p[v{i}]')
+        labels.append(f'[v{i}]')
+        records.append({'shot_output_id': seg['shot_output_id'], 'start_frame': first, 'end_frame': last,
+                        'keep_frames': last - first, 'source_video': actual})
+        cursor = last
+    if not payload.get('preview') and cursor != total_frames:
+        raise ProviderError('完整 MV 的分镜必须覆盖原曲全长，请补齐镜头后合成')
+    wanted_frames = min(cursor, max(1, audio.ms_frame(int(payload.get('preview_ms', 8000))))) if payload.get('preview') else cursor
+    args += ['-i', audio_path]
+    audio_index = len(segment_assets)
+    filters.append(''.join(labels) + f'concat=n={len(labels)}:v=1:a=0[vcat]')
+    fade_frames = min(6, wanted_frames // 2)
+    if fade_frames:
+        filters.append(f'[vcat]fade=t=in:start_frame=0:nb_frames={fade_frames},'
+                       f'fade=t=out:start_frame={wanted_frames-fade_frames}:nb_frames={fade_frames}[picture]')
     else:
-        audio_index = None
-
-    filter_parts.append("".join(concat_labels) + f"concat=n={len(segment_assets)}:v=1:a=0[vcat]")
-    args += ["-filter_complex", ";".join(filter_parts), "-map", "[vcat]"]
-    video_duration_ms = max(int(seg.get("end_ms", 0)) for seg, _ in segment_assets)
-    if audio_index is not None:
-        args += ["-map", f"{audio_index}:a"]
-    args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
-    args += ["-c:a", "aac" if audio_index is not None else "none"]
-    if payload.get("preview"):
-        args += ["-t", f"{min(video_duration_ms, int(payload.get('preview_ms', 8000))) / 1000:.3f}"]
-    else:
-        args += ["-t", f"{video_duration_ms / 1000:.3f}"]
+        filters.append('[vcat]null[picture]')
+    args += ['-filter_complex', ';'.join(filters), '-map', '[picture]', '-map', f'{audio_index}:a:0',
+             '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-r', str(fps), '-c:a', 'aac',
+             '-t', f'{wanted_frames / fps:.9f}', '-movflags', '+faststart']
+    video_duration_ms = audio.frame_ms(wanted_frames)
 
     base_path = render_dir / "base.mp4"
     out_path = render_dir / "final.mp4"
@@ -317,7 +376,8 @@ def composition_render_handler(ctx: JobContext) -> dict:
         _mark_phases(ctx.session_factory, render_id, composition="running")
         # 临时文件写入，校验成功后原子提交（技术方案 7.3）
         base_tmp = render_dir / "base.tmp.mp4"
-        _run_ffmpeg(args + [str(base_tmp)], cwd=render_dir)
+        audio.run_local([media.ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', *args, str(base_tmp)],
+                        cancel_check=ctx.cancel_check)
         base_tmp.replace(base_path)
         _mark_phases(ctx.session_factory, render_id, composition="succeeded")
 
@@ -340,7 +400,8 @@ def composition_render_handler(ctx: JobContext) -> dict:
                 sub_args += ["-an"]
             sub_args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
             _mark_phases(ctx.session_factory, render_id, subtitles="running")
-            _run_ffmpeg(sub_args + [str(out_path)], cwd=render_dir)
+            audio.run_local([media.ffmpeg_binary(), '-v', 'error', '-nostdin', '-y', *sub_args, str(out_path)],
+                            cancel_check=ctx.cancel_check, cwd=render_dir)
             _mark_phases(ctx.session_factory, render_id, subtitles="succeeded")
         else:
             base_path.replace(out_path)
@@ -348,6 +409,21 @@ def composition_render_handler(ctx: JobContext) -> dict:
 
         try:
             info = media.probe_media(out_path)
+            frame_check = audio.video_frames(out_path)
+            if frame_check['frame_count'] != wanted_frames or frame_check['fps'] != '24':
+                raise ProviderError('成片实际帧数或帧率与分镜时间轴不一致')
+            audio.run_local([media.ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-i', str(out_path),
+                             '-f', 'null', '-'], cancel_check=ctx.cancel_check)
+            final_audio = audio.analyze_audio(out_path, render_dir / 'checks', cancel_check=ctx.cancel_check)
+            manifest = {'task_id': task_id, 'render_id': render_id, 'fps': fps, 'frame_count': wanted_frames,
+                        'source_audio_asset_id': source_audio_id, 'source_checksum': audio_asset.checksum,
+                        'source_audio_info': source_info, 'segments': records, 'decode_check': True,
+                        'audio_volume': {k: final_audio['volume'][k] for k in ('rms_dbfs', 'peak_dbfs')},
+                        'audio_source': 'original_song', 'segment_audio_discarded': True,
+                        'audio_encoded_once': 'AAC; subtitle pass copies audio', 'frame_check': frame_check,
+                        'elapsed_seconds': round(time.monotonic() - started, 3)}
+            audio.write_json(render_dir / '分镜记录.json', manifest)
+            audio.write_json(render_dir / '耗时记录.json', {'render_seconds': manifest['elapsed_seconds']})
         except media.MediaError as exc:
             raise ProviderError(f"成片校验失败: {exc}") from exc
     except Exception as exc:
@@ -369,6 +445,9 @@ def composition_render_handler(ctx: JobContext) -> dict:
             "width": info.get("width"), "height": info.get("height"),
             "fps": info.get("fps"), "has_audio": info.get("has_audio"),
             "subtitle": use_subtitles, "preview": bool(payload.get("preview")),
+            "frame_count": wanted_frames, "source_audio_asset_id": source_audio_id,
+            "manifest_path": str((render_dir / '分镜记录.json').relative_to(ctx.storage_root)),
+            "elapsed_seconds": manifest['elapsed_seconds'],
         }
         render.status = "succeeded"
         render.finished_at = utcnow()
@@ -418,6 +497,12 @@ def auto_check_handler(ctx: JobContext) -> dict:
         path = ctx.storage_root / asset_rel_path
         try:
             info = media.probe_media(path)
+            from . import audio_processing as audio
+            audio.run_local([media.ffmpeg_binary(), '-v', 'error', '-xerror', '-nostdin', '-i', str(path), '-f', 'null', '-'],
+                            cancel_check=ctx.cancel_check)
+            actual = audio.video_frames(path)
+            if actual['fps'] != '24':
+                items.append({'code': 'fps_mismatch', 'level': 'block', 'message': '成片帧率不是 24 FPS'})
             items.append({"code": "decodable", "level": "info", "message": "文件可解码"})
             if info.get("has_audio"):
                 items.append({"code": "has_audio", "level": "info", "message": "包含音轨"})

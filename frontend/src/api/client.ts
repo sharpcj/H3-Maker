@@ -172,8 +172,8 @@ export const api = {
     request<{ import_job_id: string }>(`/imports/${id}/retry`, { method: 'POST' }),
 
   // ---- M2：分析 / 歌词 / 分镜（挂在任务下） ----
-  startAnalysis: (taskId: string) =>
-    request<{ job_id: string }>(`/tasks/${taskId}/analysis`, { method: 'POST' }),
+  startAnalysis: (taskId: string, windowSeconds = .25) =>
+    request<{ job_id: string }>(`/tasks/${taskId}/analysis?window_seconds=${windowSeconds}`, { method: 'POST' }),
   listAnalysis: (taskId: string) =>
     request<AnalysisRevision[]>(`/tasks/${taskId}/analysis-revisions`),
   startLyrics: (taskId: string, body: { text?: string; word_level?: boolean }) =>
@@ -200,8 +200,13 @@ export const api = {
     }),
   patchShot: (
     shotId: string,
-    body: { revision: number; scene?: string; action?: string; camera?: string; emotion?: string },
+    body: { revision: number; scene?: string; action?: string; camera?: string; emotion?: string;
+      start_frame?: number; end_frame?: number; generation_duration_seconds?: number | null },
   ) => request<unknown>(`/shots/${shotId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  audioManifestUrl: (jobId: string) => `${BASE}/jobs/${jobId}/audio-manifest`,
+  renderManifestUrl: (renderId: string) => `${BASE}/renders/${renderId}/manifest`,
+  prepareAudio: (taskId: string) =>
+    request<{ job_id: string }>(`/tasks/${taskId}/audio-preparations`, { method: 'POST' }),
   generateShot: (shotId: string) =>
     request<{ job_id: string }>(`/shots/${shotId}/generation-runs`, { method: 'POST' }),
   selectShotOutput: (shotId: string, outputId: string) =>

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { MusicIcon, SparklesIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { formatDuration } from '@/lib/utils'
 import type { LyricsRevision, Task } from '@/api/types'
@@ -31,6 +32,8 @@ interface PanelProps {
 export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
   const { data: workbench } = useWorkbench(taskId)
+  const [windowSeconds, setWindowSeconds] = useState(.25)
+  const audioRef = useRef<HTMLAudioElement>(null)
   const [manualText, setManualText] = useState('')
   const [wordLevel, setWordLevel] = useState(false)
   const [editing, setEditing] = useState<LyricsRevision | null>(null)
@@ -59,13 +62,17 @@ export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
     <div className="flex flex-col gap-4">
       <Card>
         <CardHeader className="flex-row items-center justify-between">
-          <CardTitle>歌曲分析</CardTitle>
+          <CardTitle>本地音频分析</CardTitle>
+          <label className="flex items-center gap-2 text-xs">窗口（秒）
+            <Input className="w-24" type="number" min={.02} max={2} step={.01}
+              value={windowSeconds} onChange={event => setWindowSeconds(Number(event.target.value))} />
+          </label>
           <Button
             variant="outline"
             size="sm"
             onClick={async () => {
               try {
-                await api.startAnalysis(taskId)
+                await api.startAnalysis(taskId, windowSeconds)
                 invalidate()
               } catch (analysisError) {
                 alert(errorMessage(analysisError))
@@ -73,7 +80,7 @@ export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
             }}
           >
             <SparklesIcon />
-            运行歌曲分析
+            分析信息与音量
           </Button>
         </CardHeader>
         <CardContent>
@@ -81,7 +88,26 @@ export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
             <div className="flex flex-wrap gap-x-8 gap-y-2">
               <FieldRow label="时长">{formatDuration(analysis.result.duration_ms)}</FieldRow>
               <FieldRow label="段落">{(analysis.result.sections ?? []).length}</FieldRow>
-              <FieldRow label="节奏">{analysis.result.tempo_bpm ?? '—'} BPM</FieldRow>
+              <FieldRow label="解码">{analysis.result.decode_check?.passed ? '完整解码通过' : '未检查'}</FieldRow>
+              <FieldRow label="编码">{analysis.result.metadata?.codec_audio ?? '—'}</FieldRow>
+              <FieldRow label="采样率 / 声道">{analysis.result.metadata?.sample_rate ?? '—'} Hz / {analysis.result.metadata?.channels ?? '—'}</FieldRow>
+              <FieldRow label="大小">{((analysis.result.metadata?.size_bytes ?? 0) / 1024 / 1024).toFixed(2)} MB</FieldRow>
+              {analysis.result.volume && <div className="w-full space-y-3">
+                <p className="text-xs text-muted-foreground">{analysis.result.notice}</p>
+                <p className="text-xs">窗口 {analysis.result.volume.window_seconds}s · RMS {analysis.result.volume.rms_dbfs} dBFS · 峰值 {analysis.result.volume.peak_dbfs} dBFS</p>
+                <svg viewBox="0 0 800 100" className="h-28 w-full rounded border bg-muted/30" role="img" aria-label="音量变化参考图">
+                  <polyline fill="none" stroke="currentColor" strokeWidth="1" className="text-primary"
+                    points={analysis.result.volume.points.filter((_, i) => i % Math.max(1, Math.ceil(analysis.result.volume!.points.length / 1000)) === 0)
+                      .map(point => `${point.start_ms / Math.max(1, analysis.result.duration_ms ?? 1) * 800},${Math.min(100, Math.max(0, -point.dbfs / 60 * 100))}`).join(' ')} />
+                </svg>
+                <div className="flex flex-wrap gap-2">
+                  {analysis.result.volume.quiet_candidates.slice(0, 20).map(point => <Button key={point.frame} size="sm" variant="outline"
+                    onClick={() => { if (audioRef.current) audioRef.current.currentTime = point.frame / 24 }}>
+                    第 {point.frame} 帧 · {(point.frame / 24).toFixed(2)}s
+                  </Button>)}
+                </div>
+                {task?.reference_audio_asset_id && <audio ref={audioRef} controls className="w-full" src={api.assetContentUrl(task.reference_audio_asset_id)} />}
+              </div>}
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">

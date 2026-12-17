@@ -109,6 +109,7 @@ export function PageHeader({
 export const JOB_KIND_LABELS: Record<string, string> = {
   mock_generation: '模拟生成',
   media_import: '链接素材导入',
+  audio_prepare: '本地驱动音频准备',
   image_generation: '图片生成',
   douyin_import: '抖音导入',
   song_analysis: '歌曲分析',

@@ -216,7 +216,10 @@ class LyricsRevise(BaseModel):
 
 class ShotUpdate(BaseModel):
     revision: int
-    seq: int | None = None
+    start_frame: int | None = Field(default=None, ge=0)
+    end_frame: int | None = Field(default=None, ge=1)
+    generation_duration_seconds: int | None = Field(default=None, ge=1, le=120)
+    seq: int | None = Field(default=None, ge=1)
     start_ms: int | None = None
     end_ms: int | None = None
     target_duration_ms: int | None = None

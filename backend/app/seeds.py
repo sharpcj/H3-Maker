@@ -57,4 +57,18 @@ def ensure_default_provider_configs(session: Session) -> int:
             if current:
                 current.is_default = False
             real.is_default = True
+    local = session.scalar(select(ProviderConfig).where(
+        ProviderConfig.capability == "audio_analysis", ProviderConfig.adapter_type == "local_audio"))
+    if local is None:
+        local = ProviderConfig(capability="audio_analysis", adapter_type="local_audio",
+                               name="本地音频信息与音量分析", config={}, is_default=False)
+        session.add(local)
+        session.flush()
+        current = session.scalar(select(ProviderConfig).where(
+            ProviderConfig.capability == "audio_analysis", ProviderConfig.is_default.is_(True)))
+        if current is None or current.adapter_type == "mock_audio_analysis":
+            if current:
+                current.is_default = False
+            local.is_default = True
+        created += 1
     return created

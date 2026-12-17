@@ -195,7 +195,18 @@ def main() -> int:
     check(status, 200, "改选镜头版本")
 
     # M3 合成 + 渲染
-    timeline = [{"shot_output_id": other["id"], "start_ms": shot["start_ms"], "end_ms": shot["end_ms"]}]
+    # 完整 MV 必须选齐所有镜头，不能只渲染第一个镜头并截短原曲。
+    for remaining in storyboards[0]["shots"][1:]:
+        status, generated = client.request("POST", f"/api/v1/shots/{remaining['id']}/generation-runs")
+        check(status, 202, "生成其余镜头", generated)
+        job = wait_job(client, generated['job_id'])
+        check(0 if job['status'] == 'succeeded' else 1, 0, "其余镜头生成完成")
+    _, complete = client.request('GET', f'/api/v1/tasks/{task_id}/storyboard-revisions')
+    timeline = []
+    for item in complete[0]['shots']:
+        selected = next(candidate for candidate in item['outputs'] if candidate['is_selected'])
+        timeline.append({'shot_output_id': selected['id'], 'start_ms': item['start_ms'], 'end_ms': item['end_ms'],
+                         'start_frame': item['start_frame'], 'end_frame': item['end_frame']})
     status, composition = client.request("POST", f"/api/v1/tasks/{task_id}/composition-revisions", {
         "timeline": timeline,
         "subtitle_style": {"enabled": True, "font": "Sans", "font_size": 20, "color": "#FFFFFF"},

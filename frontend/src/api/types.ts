@@ -214,7 +214,12 @@ export interface ImportRecord {
 
 export interface AnalysisRevision {
   id: string
-  result: { duration_ms?: number; sections?: Array<Record<string, unknown>>; tempo_bpm?: number }
+  result: { duration_ms?: number; sections?: Array<Record<string, unknown>>; tempo_bpm?: number;
+    metadata?: { codec_audio?: string; sample_rate?: string; channels?: number; size_bytes?: number };
+    decode_check?: { passed: boolean }; notice?: string;
+    volume?: { window_seconds: number; rms_dbfs: number; peak_dbfs: number;
+      points: Array<{ start_ms: number; dbfs: number }>;
+      quiet_candidates: Array<{ time_ms: number; frame: number; dbfs: number }> } }
   provider_config_snapshot: Record<string, unknown>
   created_at: string
 }
@@ -257,6 +262,11 @@ export interface ShotPrompt {
 
 export interface Shot {
   id: string
+  start_frame: number | null
+  end_frame: number | null
+  generation_duration_seconds: number | null
+  drive_audio_asset_id: string | null
+  audio_preparation: { generation_seconds?: number; keep_frames?: number; padding_seconds?: number }
   seq: number
   start_ms: number
   end_ms: number
@@ -288,6 +298,8 @@ export interface TimelineSegment {
   shot_output_id: string
   start_ms: number
   end_ms: number
+  start_frame?: number
+  end_frame?: number
   volume?: number
 }
 

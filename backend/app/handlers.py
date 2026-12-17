@@ -222,16 +222,28 @@ def song_analysis_handler(ctx: JobContext) -> dict:
         if audio_asset is None:
             raise ProviderError("参考音频素材不存在")
 
-        config_row = get_provider(session, Capability.audio_analysis, payload.get("provider_config_id"))
+        source_id, source_checksum = audio_asset.id, audio_asset.checksum
+        path = asset_path(ctx.storage_root, audio_asset)
+        # 这条流水线只做本地技术分析；语义模型不得替代实际解码和能量计算。
+        config_row = session.scalar(select(ProviderConfig).where(
+            ProviderConfig.capability == Capability.audio_analysis.value,
+            ProviderConfig.adapter_type == 'local_audio').order_by(ProviderConfig.created_at.desc()).limit(1))
+        if not config_row:
+            raise ProviderError('本地音频服务尚未初始化，请重启 API')
         provider = build_provider(config_row)
-        result = provider.analyze(asset_path(ctx.storage_root, audio_asset), {})
-
-        revision = AnalysisRevision(
-            task_id=task.id,
-            job_id=ctx.job_id,
-            provider_config_snapshot={"id": config_row.id, "adapter_type": config_row.adapter_type},
-            result=result,
-        )
+        snapshot = {"id": config_row.id, "adapter_type": config_row.adapter_type, "config": config_row.config}
+    result = provider.analyze(path, {"workdir": str(ctx.storage_root / 'jobs' / ctx.job_id),
+                                    "window_seconds": payload.get("window_seconds", .25),
+                                    "cancel_check": ctx.cancel_check})
+    result.update({"source_asset_id": source_id, "source_checksum": source_checksum})
+    with ctx.session_factory() as session:
+        if session.get(Task, ctx.task_id).reference_audio_asset_id != source_id:
+            raise ProviderError("分析期间原曲改变，请重新分析")
+        if result.get('decode_check', {}).get('passed'):
+            source = session.get(Asset, source_id)
+            source.media_info = {**(source.media_info or {}), 'decoded_duration_ms': result['duration_ms']}
+        revision = AnalysisRevision(task_id=ctx.task_id, job_id=ctx.job_id,
+                                    provider_config_snapshot=snapshot, result=result)
         session.add(revision)
         session.flush()
         return {"analysis_revision_id": revision.id, "duration_ms": result.get("duration_ms")}
@@ -303,6 +315,8 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
             select(AnalysisRevision).where(AnalysisRevision.task_id == task.id)
             .order_by(AnalysisRevision.created_at.desc()).limit(1)
         )
+        if analysis and (analysis.result or {}).get("source_asset_id") != task.reference_audio_asset_id:
+            analysis = None
         if analysis:
             duration_ms = int((analysis.result or {}).get("duration_ms") or 0)
         if duration_ms <= 0 and task.reference_audio_asset_id:
@@ -320,6 +334,9 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
                 "duration_ms": duration_ms,
                 "description": description,
                 "characters": [character_name] if character_name else [],
+                "timeline_fps": 24,
+                "max_shot_duration_ms": task.duration_seconds * 1000,
+                "quiet_candidates": (analysis.result or {}).get("volume", {}).get("quiet_candidates", []) if analysis else [],
             }
         )
 
@@ -334,11 +351,17 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
 
         video_config = get_provider(session, Capability.video, payload.get("video_provider_config_id"))
         video_provider = build_provider(video_config)
+        from .audio_workflow import plan_draft
+        candidates = (analysis.result or {}).get("volume", {}).get("quiet_candidates", []) if analysis else []
+        max_seconds = min(task.duration_seconds, int(video_provider.capabilities().get("duration_range_ms", [1000, 15000])[1]) // 1000)
+        planned = plan_draft(draft.get("shots", []), duration_ms, max_seconds, candidates)
+        storyboard.based_on = {**storyboard.based_on, "timeline_fps": 24, "source_audio_asset_id": task.reference_audio_asset_id}
         prompts_created = 0
-        for shot_data in draft.get("shots", []):
+        for shot_data in planned:
             shot = Shot(
                 storyboard_revision_id=storyboard.id,
                 seq=int(shot_data.get("seq", 1)),
+                start_frame=shot_data['start_frame'], end_frame=shot_data['end_frame'],
                 start_ms=int(shot_data.get("start_ms", 0)),
                 end_ms=int(shot_data.get("end_ms", 0)),
                 target_duration_ms=int(shot_data.get("target_duration_ms", 0)),
@@ -367,7 +390,7 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
         session.flush()
         return {
             "storyboard_revision_id": storyboard.id,
-            "shot_count": len(draft.get("shots", [])),
+            "shot_count": len(planned),
             "prompts_created": prompts_created,
         }
 
@@ -380,6 +403,8 @@ def _shot_internal(shot: Shot, task: Task | None) -> dict:
         "start_ms": shot.start_ms,
         "end_ms": shot.end_ms,
         "target_duration_ms": shot.target_duration_ms,
+        "start_frame": shot.start_frame, "end_frame": shot.end_frame, "timeline_fps": 24,
+        "generation_duration_seconds": shot.generation_duration_seconds,
         "scene": shot.scene,
         "character": shot.character,
         "action": shot.action,
@@ -402,3 +427,27 @@ def _shot_internal(shot: Shot, task: Task | None) -> dict:
             else {}
         ),
     }
+
+
+@register_handler("audio_prepare", idempotent_local=True)
+def audio_prepare_handler(ctx: JobContext) -> dict:
+    from .audio_workflow import prepare_shot_audio
+    from .audio_processing import write_json
+    with ctx.session_factory() as session:
+        storyboard = session.scalar(select(StoryboardRevision).where(
+            StoryboardRevision.task_id == ctx.task_id).order_by(StoryboardRevision.created_at.desc()).limit(1))
+        if not storyboard or storyboard.status != 'confirmed':
+            raise ProviderError('请先确认分镜，再准备驱动音频')
+        shot_ids = [shot.id for shot in storyboard.shots]
+        config = get_provider(session, Capability.video)
+        capabilities = build_provider(config).capabilities()
+    clips = []
+    for shot_id in shot_ids:
+        if ctx.cancel_check():
+            from .jobs_registry import JobCancelled
+            raise JobCancelled('驱动音频准备已取消')
+        info = prepare_shot_audio(ctx, shot_id, capabilities)
+        clips.append({key: value for key, value in info.items() if key != 'path'})
+    manifest = ctx.storage_root / 'jobs' / ctx.job_id / 'audio' / '分镜记录.json'
+    write_json(manifest, {'task_id': ctx.task_id, 'timeline_fps': 24, 'clips': clips})
+    return {'clips': clips, 'manifest_path': str(manifest.relative_to(ctx.storage_root))}

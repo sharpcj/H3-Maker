@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckIcon, ClapperboardIcon, FilmIcon, SparklesIcon } from 'lucide-react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { errorMessage, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
 import { EmptyState, StatusBadge } from '@/components/common'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Separator } from '@/components/ui/separator'
 import { formatDuration } from '@/lib/utils'
@@ -20,6 +21,11 @@ export function StoryboardPanel({ taskId, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
   const { data: workbench } = useWorkbench(taskId)
   const storyboard = workbench?.storyboards?.[0] ?? null
+  const [audioJobId, setAudioJobId] = useState('')
+  const { data: audioJob } = useQuery({ queryKey: ['job', audioJobId], enabled: Boolean(audioJobId),
+    queryFn: () => api.getJob(audioJobId),
+    refetchInterval: query => ['queued', 'running', 'waiting_external'].includes(query.state.data?.status ?? '') ? 1000 : false })
+  const preparing = Boolean(audioJobId && (!audioJob || ['queued', 'running'].includes(audioJob.status)))
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
@@ -33,6 +39,9 @@ export function StoryboardPanel({ taskId, onChanged }: PanelProps) {
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>分镜规划</CardTitle>
           <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={storyboard?.status !== 'confirmed' || preparing} onClick={async () => {
+              try { const job = await api.prepareAudio(taskId); setAudioJobId(job.job_id); invalidate() } catch (error) { alert(errorMessage(error)) }
+            }}>{preparing ? '准备音频中…' : '准备全部驱动音频'}</Button>
             <Button
               variant="outline"
               size="sm"
@@ -51,6 +60,8 @@ export function StoryboardPanel({ taskId, onChanged }: PanelProps) {
           </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
+          {audioJob?.error && <p className="text-sm text-destructive">{audioJob.error}</p>}
+          {audioJob?.status === 'succeeded' && <a className="text-sm text-primary underline" href={api.audioManifestUrl(audioJobId)}>下载驱动音频分镜记录</a>}
           {storyboard ? (
             <div className="flex flex-wrap items-center gap-3">
               <StatusBadge status={storyboard.status} />
@@ -112,6 +123,14 @@ function ShotCard({
   onChanged: () => void
 }) {
   const [promptText, setPromptText] = useState('')
+  const [first, setFirst] = useState(shot.start_frame ?? Math.round(shot.start_ms * 24 / 1000))
+  const [last, setLast] = useState(shot.end_frame ?? Math.round(shot.end_ms * 24 / 1000))
+  const [generationSeconds, setGenerationSeconds] = useState(shot.generation_duration_seconds?.toString() ?? '')
+  useEffect(() => {
+    setFirst(shot.start_frame ?? Math.round(shot.start_ms * 24 / 1000))
+    setLast(shot.end_frame ?? Math.round(shot.end_ms * 24 / 1000))
+    setGenerationSeconds(shot.generation_duration_seconds?.toString() ?? '')
+  }, [shot.revision, shot.start_frame, shot.end_frame, shot.start_ms, shot.end_ms, shot.generation_duration_seconds])
   const selected = shot.outputs.find((output) => output.is_selected) ?? null
 
   return (
@@ -151,6 +170,24 @@ function ShotCard({
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         {!confirmed && <p className="text-xs text-amber-600">需先确认分镜才能生成镜头。</p>}
+        <div className="flex flex-wrap items-end gap-3">
+          <label className="space-y-1 text-xs">开始帧（含）<Input className="w-28" type="number" min={0} step={1} value={first} onChange={e => setFirst(Number(e.target.value))} /></label>
+          <label className="space-y-1 text-xs">结束帧（不含）<Input className="w-28" type="number" min={1} step={1} value={last} onChange={e => setLast(Number(e.target.value))} /></label>
+          <label className="space-y-1 text-xs">生成时长（秒，留空自动）<Input className="w-40" type="number" min={1} step={1} value={generationSeconds} onChange={e => setGenerationSeconds(e.target.value)} /></label>
+          <Button variant="outline" size="sm" disabled={last <= first} onClick={async () => {
+            try {
+              await api.patchShot(shot.id, { revision: shot.revision, start_frame: first, end_frame: last,
+                generation_duration_seconds: generationSeconds ? Number(generationSeconds) : null })
+              onChanged()
+            } catch (error) { alert(errorMessage(error)) }
+          }}>保存时间轴</Button>
+          <span className="text-xs text-muted-foreground">24 FPS · 保留 {last - first} 帧 / {((last - first) / 24).toFixed(3)} 秒</span>
+        </div>
+        <p className="text-xs text-muted-foreground">驱动 WAV 为 32 kHz 双声道；生成时长向上取整，尾部不足补静音。修改时间轴后需重新准备音频并生成镜头。</p>
+        {shot.drive_audio_asset_id && <div className="space-y-2">
+          <p className="text-xs">驱动音频：{shot.audio_preparation.generation_seconds}s · 最终保留 {shot.audio_preparation.keep_frames} 帧 · 补静音 {shot.audio_preparation.padding_seconds}s</p>
+          <audio className="w-full" controls src={api.assetContentUrl(shot.drive_audio_asset_id)} />
+        </div>}
 
         <dl className="grid gap-x-8 gap-y-1.5 text-sm md:grid-cols-2">
           <div className="flex gap-2">
@@ -180,7 +217,7 @@ function ShotCard({
             <Separator />
             <details className="text-sm">
               <summary className="cursor-pointer text-xs text-muted-foreground">
-                发送内容（{shot.prompt.source === 'manual' ? '人工修改' : '适配器生成'}）
+                提示词草案（{shot.prompt.source === 'manual' ? '人工修改' : '适配器生成'}）
               </summary>
               <pre className="mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-xs">
                 {JSON.stringify(shot.prompt.final_request, null, 2)}
@@ -213,6 +250,10 @@ function ShotCard({
           </>
         )}
 
+        {selected && <details className="text-xs">
+          <summary className="cursor-pointer text-muted-foreground">所选镜头的实际生成参数与音频记录</summary>
+          <pre className="mt-2 overflow-auto rounded bg-muted p-3">{JSON.stringify(selected.actual_info, null, 2)}</pre>
+        </details>}
         {shot.outputs.length > 0 && (
           <ul className="divide-y divide-slate-100 rounded-lg border text-xs">
             {shot.outputs.map((output) => (

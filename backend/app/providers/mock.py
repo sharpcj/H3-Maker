@@ -316,7 +316,7 @@ class MockVideoProvider:
 
     def capabilities(self) -> dict:
         return {
-            "input_types": ["text", "reference_image"],
+            "input_types": ["text", "reference_image", "reference_audio"],
             "max_reference_images": 1,
             "aspects": ["16:9", "9:16", "1:1"],
             "duration_range_ms": [1000, 15000],
@@ -379,12 +379,13 @@ class MockVideoProvider:
         duration_s = max(1, request.get("duration_ms", 4000) / 1000)
         size = "1280x720" if request.get("aspect", "16:9") == "16:9" else "720x1280"
         out = workdir / f"clip-{uuid.uuid4().hex[:8]}.mp4"
-        _run_ffmpeg([
-            "-f", "lavfi", "-i", f"color=c={_color_for_seed(seed)}:s={size}:r=30:d={duration_s:.2f}",
-            "-f", "lavfi", "-i", f"sine=frequency={300 + seed % 300}:duration={duration_s:.2f}",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
-            str(out),
-        ])
+        args = ["-f", "lavfi", "-i", f"color=c={_color_for_seed(seed)}:s={size}:r=24:d={duration_s:.2f}"]
+        reference_audio = request.get('reference_audio', {}).get('path')
+        if reference_audio:
+            args += ['-i', reference_audio]
+        else:
+            args += ['-f', 'lavfi', '-i', f'sine=frequency=440:duration={duration_s:.2f}']
+        _run_ffmpeg(args + ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(out)])
         info = _probe(out)
         return {
             "path": str(out),

@@ -114,6 +114,9 @@ def delete_asset(session: Session, storage_root: Path, asset: Asset) -> None:
         select(func.count()).select_from(Task).where(Task.reference_audio_asset_id == asset.id)
     ):
         refs.append("任务参考音频")
+    from .domain import Shot
+    if session.scalar(select(Shot.id).where(Shot.drive_audio_asset_id == asset.id).limit(1)):
+        refs.append("镜头驱动音频")
     if not refs:
         # JSON 列表，简单包含匹配
         rows = session.execute(select(Task.reference_video_asset_ids)).scalars().all()

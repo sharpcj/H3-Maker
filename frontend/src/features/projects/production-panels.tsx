@@ -49,7 +49,7 @@ export function ComposePanel({ taskId, onChanged }: PanelProps) {
   const [color, setColor] = useState('#FFFFFF')
   const [width, setWidth] = useState(1280)
   const [height, setHeight] = useState(720)
-  const [fps, setFps] = useState(30)
+  const fps = 24
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
@@ -58,11 +58,12 @@ export function ComposePanel({ taskId, onChanged }: PanelProps) {
   }
 
   const buildTimeline = () => {
-    const timeline: { shot_output_id: string; start_ms: number; end_ms: number }[] = []
+    const timeline: { shot_output_id: string; start_ms: number; end_ms: number; start_frame?: number; end_frame?: number }[] = []
     for (const shot of storyboard?.shots ?? []) {
       const selected = shot.outputs.find((output) => output.is_selected)
       if (selected) {
-        timeline.push({ shot_output_id: selected.id, start_ms: shot.start_ms, end_ms: shot.end_ms })
+        timeline.push({ shot_output_id: selected.id, start_ms: shot.start_ms, end_ms: shot.end_ms,
+          ...(shot.start_frame != null && shot.end_frame != null ? { start_frame: shot.start_frame, end_frame: shot.end_frame } : {}) })
       }
     }
     return timeline
@@ -100,6 +101,7 @@ export function ComposePanel({ taskId, onChanged }: PanelProps) {
           <CardTitle>合成配置</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
+          <p className="text-xs text-muted-foreground">按 24 FPS 保留帧数裁齐画面，按原曲时间轴拼接；成片使用完整原曲音轨，各镜头自带音频会被替换。完整成片需要覆盖原曲全长。</p>
           <div className="grid gap-4 text-sm md:grid-cols-3">
             <label className="flex cursor-pointer items-center gap-2.5 md:col-span-3">
               <Switch checked={subtitleEnabled} onCheckedChange={setSubtitleEnabled} />
@@ -146,7 +148,7 @@ export function ComposePanel({ taskId, onChanged }: PanelProps) {
               <Input
                 type="number"
                 value={fps}
-                onChange={(event) => setFps(Number(event.target.value))}
+                readOnly
               />
             </div>
           </div>
@@ -190,6 +192,7 @@ export function ComposePanel({ taskId, onChanged }: PanelProps) {
                       </span>
                     )}
                   </div>
+                  {render.status === 'succeeded' && Boolean(render.specs.manifest_path) && <a className="mb-2 block text-xs text-primary underline" href={api.renderManifestUrl(render.id)}>下载合成分镜与校验记录</a>}
                   {render.error && <p className="mb-2 text-xs text-red-500">{render.error}</p>}
                   {render.status === 'succeeded' && render.video_asset_id && (
                     <video
