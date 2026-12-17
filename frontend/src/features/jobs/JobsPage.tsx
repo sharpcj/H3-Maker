@@ -42,20 +42,32 @@ export const VIDEO_STAGE_ORDER: VideoTaskStage[] = [
 export const VIDEO_STAGE_LABELS: Record<VideoTaskStage, string> = {
   audio_analysis: '音频分析',
   shot_breakdown: '镜头拆解',
-  video_generation: '视频生成',
+  video_generation: '生成视频',
   video_composition: '视频合成',
   subtitle_generation: '字幕生成',
   publish: '发布',
   completed: '完成',
 }
 
-function StageTrack({ stage }: { stage: VideoTaskStage }) {
+function StageTrack({
+  stage,
+  shots,
+  selected,
+}: {
+  stage: VideoTaskStage
+  shots?: number
+  selected?: number
+}) {
   const current = VIDEO_STAGE_ORDER.indexOf(stage)
   return (
     <ol className="flex flex-wrap items-center gap-y-1.5">
       {VIDEO_STAGE_ORDER.map((s, i) => {
         const done = i < current
         const active = i === current
+        const label =
+          s === 'video_generation' && shots != null
+            ? `${VIDEO_STAGE_LABELS[s]} ${selected ?? 0}/${shots}`
+            : VIDEO_STAGE_LABELS[s]
         return (
           <li key={s} className="flex items-center">
             {i > 0 && (
@@ -75,7 +87,7 @@ function StageTrack({ stage }: { stage: VideoTaskStage }) {
               )}
             >
               {done && <CheckIcon className="size-3" />}
-              {VIDEO_STAGE_LABELS[s]}
+              {label}
             </span>
           </li>
         )
@@ -124,14 +136,6 @@ export function JobsPage() {
                 >
                   {task.project_name}
                 </Link>
-                <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-xs font-medium text-white">
-                  {VIDEO_STAGE_LABELS[task.stage]}
-                </span>
-                {task.shots != null && (
-                  <span className="text-xs text-muted-foreground">
-                    镜头 {task.selected ?? 0}/{task.shots}
-                  </span>
-                )}
                 <span className="ml-auto text-xs text-muted-foreground">
                   {formatTime(task.updated_at)}
                 </span>
@@ -153,7 +157,11 @@ export function JobsPage() {
               </div>
 
               <div className="mt-3">
-                <StageTrack stage={task.stage} />
+                <StageTrack
+                  stage={task.stage}
+                  shots={task.shots}
+                  selected={task.selected}
+                />
               </div>
 
               {task.render_error && (
