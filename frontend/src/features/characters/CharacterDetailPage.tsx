@@ -50,6 +50,8 @@ export function CharacterDetailPage() {
   >(null)
   const [moveTarget, setMoveTarget] = useState<CharacterImage | null>(null)
   const [preview, setPreview] = useState<CharacterImage | null>(null)
+  const [renaming, setRenaming] = useState(false)
+  const [renameName, setRenameName] = useState('')
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['character', characterId] })
@@ -95,6 +97,18 @@ export function CharacterDetailPage() {
     }
   }
 
+  const handleRenameCharacter = async () => {
+    const name = renameName.trim()
+    if (!name) return
+    try {
+      await api.patchCharacter(character.id, { revision: character.revision, name })
+      setRenaming(false)
+      invalidate()
+    } catch (renameError) {
+      alert(errorMessage(renameError))
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -110,14 +124,27 @@ export function CharacterDetailPage() {
               {character.name}
               {character.status === 'archived' && <Badge variant="secondary">已归档</Badge>}
             </CardTitle>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={handleDelete}
-            >
-              <Trash2Icon className="size-4" />
-              删除角色
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setRenameName(character.name)
+                  setRenaming(true)
+                }}
+              >
+                <PencilIcon className="size-4" />
+                重命名
+              </Button>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={handleDelete}
+              >
+                <Trash2Icon className="size-4" />
+                删除角色
+              </Button>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-slate-600">
@@ -279,6 +306,27 @@ export function CharacterDetailPage() {
           </DialogContent>
         </Dialog>
       )}
+
+      <Dialog open={renaming} onOpenChange={setRenaming}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>重命名角色</DialogTitle>
+            <DialogDescription>修改角色的显示名称。</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={renameName}
+            maxLength={200}
+            autoFocus
+            onChange={(event) => setRenameName(event.target.value)}
+            onKeyDown={(event) => event.key === 'Enter' && handleRenameCharacter()}
+            placeholder="输入新名称"
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenaming(false)}>取消</Button>
+            <Button onClick={handleRenameCharacter} disabled={!renameName.trim()}>保存</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 
