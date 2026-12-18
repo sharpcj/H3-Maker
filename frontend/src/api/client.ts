@@ -149,6 +149,8 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ name }),
     }),
+  deleteCharacter: (characterId: string) =>
+    request<void>(`/characters/${characterId}`, { method: 'DELETE' }),
   deleteCharacterGroup: (characterId: string, groupId: string) =>
     request<void>(`/characters/${characterId}/groups/${groupId}`, { method: 'DELETE' }),
   updateCharacterImage: (characterId: string, imageId: string, groupId: string | null) =>

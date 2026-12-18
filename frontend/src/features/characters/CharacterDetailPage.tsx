@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeftIcon,
   FolderIcon,
@@ -45,6 +45,7 @@ const NONE_VALUE = '__none__'
 export function CharacterDetailPage() {
   const { characterId } = useParams<{ characterId: string }>()
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const { data: character, error } = useCharacter(characterId)
   const generateImage = useGenerateCharacterImage(characterId!)
   const [prompt, setPrompt] = useState('')
@@ -84,6 +85,17 @@ export function CharacterDetailPage() {
     )
   }
 
+  const handleDelete = async () => {
+    if (!confirm(`删除角色「${character.name}」？该角色及其全部参考图都会被删除，且无法恢复。`)) return
+    try {
+      await api.deleteCharacter(character.id)
+      queryClient.invalidateQueries({ queryKey: ['characters'] })
+      navigate('/characters')
+    } catch (deleteError) {
+      alert(errorMessage(deleteError))
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -94,10 +106,20 @@ export function CharacterDetailPage() {
 
       <Card>
         <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base">
-            {character.name}
-            {character.status === 'archived' && <Badge variant="secondary">已归档</Badge>}
-          </CardTitle>
+          <div className="flex items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-base">
+              {character.name}
+              {character.status === 'archived' && <Badge variant="secondary">已归档</Badge>}
+            </CardTitle>
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={handleDelete}
+            >
+              <Trash2Icon className="size-4" />
+              删除角色
+            </Button>
+          </div>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-1 text-sm text-slate-600">
           <span className="min-w-0 flex-1">{character.description || '无描述'}</span>
