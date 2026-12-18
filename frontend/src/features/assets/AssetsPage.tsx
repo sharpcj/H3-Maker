@@ -54,6 +54,9 @@ const IMPORT_STATUS: Record<string, string> = {
 
 const TIME_VALUES = Array.from({ length: 100 }, (_, value) => String(value).padStart(2, '0'))
 
+/** 与后端 classify_kind 一致的音视频扩展名白名单 */
+const MEDIA_EXT = /\.(mp3|wav|m4a|aac|flac|ogg|mp4|mov|mkv|webm|avi)$/i
+
 function timeSeconds(value: string) {
   const [hours, minutes, seconds] = value.split(':').map(Number)
   return hours * 3600 + minutes * 60 + seconds
@@ -131,6 +134,12 @@ export function AssetsPage() {
   const handleUpload = async (files: FileList) => {
     const failed: string[] = []
     for (const file of Array.from(files)) {
+      const isMedia = file.type.startsWith('audio/') || file.type.startsWith('video/')
+        || MEDIA_EXT.test(file.name)
+      if (!isMedia) {
+        failed.push(`${file.name}：仅支持音频与视频文件`)
+        continue
+      }
       try {
         await api.uploadAsset(file)
       } catch (uploadError) {
@@ -162,7 +171,7 @@ export function AssetsPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="媒体素材"
-        description="上传或导入音频、视频与图片；素材以受管文件保存，供项目输入与合成引用。"
+        description="上传或导入音频与视频；素材以受管文件保存，供项目输入与合成引用。图片请通过角色参考图上传。"
         actions={
           <Button onClick={() => fileRef.current?.click()}>
             <UploadIcon />
@@ -174,6 +183,7 @@ export function AssetsPage() {
       <input
         ref={fileRef}
         type="file"
+        accept="audio/*,video/*"
         multiple
         className="hidden"
         onChange={(event) => {

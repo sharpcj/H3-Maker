@@ -287,7 +287,16 @@ def list_assets(
 
 @router.post("/assets", status_code=201, tags=["assets"])
 async def upload_asset(request: Request, file: UploadFile = File(...), session: Session = SessionDep):
-    asset = await _register_upload(session, request, file, None)
+    try:
+        kind = media.classify_kind(file.filename or "", file.content_type)
+    except media.MediaError as exc:
+        raise HTTPException(status_code=422, detail={"code": "unsupported_type", "message": str(exc)}) from exc
+    if kind == "image":
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "unsupported_kind", "message": "媒体素材仅支持音频与视频文件，图片请通过角色参考图上传"},
+        )
+    asset = await _register_upload(session, request, file, kind)
     return _asset_out(asset)
 
 

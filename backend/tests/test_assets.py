@@ -60,6 +60,17 @@ def test_delete_asset(client):
     assert client.get(f"/api/v1/assets/{asset_id}").status_code == 404
 
 
+def test_upload_asset_rejects_image_and_unknown(client):
+    # 媒体素材仅支持音频与视频：图片被拒绝
+    response = client.post("/api/v1/assets", files={"file": ("pic.png", make_png(2), "image/png")})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "unsupported_kind"
+    # 无法识别的类型同样拒绝
+    response = client.post("/api/v1/assets", files={"file": ("data.xyz", b"junk", "application/octet-stream")})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "unsupported_type"
+
+
 def test_character_images_flow(client, scheduler):
     character = client.post("/api/v1/characters", json={"name": "小夏", "tags": ["主角"]}).json()
     cid = character["id"]
