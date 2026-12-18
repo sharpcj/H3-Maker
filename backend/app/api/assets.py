@@ -345,8 +345,8 @@ def list_imports(session: Session = SessionDep):
 
 @router.post("/imports", status_code=202, tags=["imports"])
 def create_import_endpoint(body: schemas.ImportCreate, session: Session = SessionDep):
-    _record, job = create_import(session, **body.model_dump(exclude_unset=True))
-    return {"import_job_id": job.id, "status": job.status}
+    record, job = create_import(session, **body.model_dump(exclude_unset=True))
+    return {"import_job_id": job.id, "import_id": record.id, "status": job.status}
 
 
 @router.post("/imports/{import_id}/retry", status_code=202, tags=["imports"])

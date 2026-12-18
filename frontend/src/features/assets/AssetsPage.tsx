@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { FilmIcon, LinkIcon, RefreshCwIcon, Trash2Icon, UploadIcon } from 'lucide-react'
+import { FilmIcon, LinkIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { errorMessage, useAssets, useImports } from '@/api/hooks'
+import { errorMessage, useAssets } from '@/api/hooks'
 import { api } from '@/api/client'
-import { EmptyState, PageHeader, StatusBadge } from '@/components/common'
+import { EmptyState, PageHeader } from '@/components/common'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -12,6 +12,7 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -43,16 +44,10 @@ const KIND_LABELS: Record<string, string> = {
   image: '图片',
 }
 
-const IMPORT_STATUS: Record<string, string> = {
-  queued: 'queued',
-  running: 'running',
-  succeeded: 'succeeded',
-  partial: 'partial',
-  failed: 'failed',
-  cancelled: 'cancelled',
-}
-
 const TIME_VALUES = Array.from({ length: 100 }, (_, value) => String(value).padStart(2, '0'))
+
+/** 导入产物类型标签 */
+const RESULT_TYPE_LABELS: Record<string, string> = { video: '视频', audio: '音频' }
 
 /** 与后端 classify_kind 一致的音视频扩展名白名单 */
 const MEDIA_EXT = /\.(mp3|wav|m4a|aac|flac|ogg|mp4|mov|mkv|webm|avi)$/i
@@ -98,7 +93,6 @@ export function AssetsPage() {
   const queryClient = useQueryClient()
   const [kind, setKind] = useState('')
   const { data, error } = useAssets(kind || undefined)
-  const { data: imports } = useImports()
   const fileRef = useRef<HTMLInputElement>(null)
   const [importUrl, setImportUrl] = useState('')
   const [platform, setPlatform] = useState('douyin')
@@ -112,24 +106,66 @@ export function AssetsPage() {
   const [fast, setFast] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [preview, setPreview] = useState<{ id: string; kind: string; name: string } | null>(null)
+  const [pendingImport, setPendingImport] = useState<{ id: string } | null>(null)
+  const [importResult, setImportResult] = useState<
+    null | { ok: boolean; title: string; lines: string[]; canRetry: boolean; recordId: string }
+  >(null)
 
   const needsClip = platform === 'bilibili' || platform === 'youtube'
   const useRange = needsClip || douyinClip
   const startSeconds = timeSeconds(needsClip ? start : douyinStart)
   const endSeconds = timeSeconds(needsClip ? end : douyinEnd)
   const invalidRange = useRange && endSeconds <= startSeconds
-  const canImport = Boolean(importUrl.trim() && importName.trim() && !submitting && !invalidRange)
+  const canImport = Boolean(importUrl.trim() && importName.trim() && !submitting && !pendingImport && !invalidRange)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['assets'] })
     queryClient.invalidateQueries({ queryKey: ['imports'] })
   }
 
+  // 轮询导入记录直到解析完成，然后弹窗提示结果（不再常驻显示状态列表）
   useEffect(() => {
-    if (imports?.some(record => record.results.some(item => item.asset_id))) {
-      queryClient.invalidateQueries({ queryKey: ['assets'] })
-    }
-  }, [imports, queryClient])
+    if (!pendingImport) return
+    let stopped = false
+    const timer = setInterval(async () => {
+      if (stopped) return
+      try {
+        const records = await api.listImports()
+        const record = records.find((item) => item.id === pendingImport.id)
+        if (!record || stopped) return
+        if (record.status === 'queued' || record.status === 'running') return
+        stopped = true
+        clearInterval(timer)
+        setPendingImport(null)
+        invalidate()
+        const okLines = record.results
+          .filter((item) => item.asset_id)
+          .map((item) => RESULT_TYPE_LABELS[item.type] ?? (item.type.startsWith('image') ? '图片' : item.type))
+        const errors = Array.from(new Set(record.results.flatMap((item) => (item.error ? [item.error] : []))))
+        const detail = [
+          ...(okLines.length ? [`已登记：${[...new Set(okLines)].join('、')}`] : []),
+          ...errors,
+        ]
+        if (record.status === 'succeeded') {
+          setImportResult({ ok: true, title: '导入成功', lines: detail, canRetry: false, recordId: record.id })
+        } else if (record.status === 'partial') {
+          setImportResult({ ok: false, title: '部分导入成功', lines: detail, canRetry: true, recordId: record.id })
+        } else {
+          setImportResult({
+            ok: false,
+            title: record.status === 'cancelled' ? '导入已取消' : '导入失败',
+            lines: errors.length ? errors : ['未能获取素材，请检查链接、平台或时间区间。'],
+            canRetry: record.status !== 'cancelled',
+            recordId: record.id,
+          })
+        }
+      } catch {
+        // 轮询期间的瞬时错误忽略，下个周期重试
+      }
+    }, 1500)
+    return () => { stopped = true; clearInterval(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingImport])
 
   const handleUpload = async (files: FileList) => {
     const failed: string[] = []
@@ -154,16 +190,34 @@ export function AssetsPage() {
     if (!canImport) return
     setSubmitting(true)
     try {
-      await api.createImport(importUrl.trim(), { name: importName.trim(), kind: platform,
+      const response = await api.createImport(importUrl.trim(), { name: importName.trim(), kind: platform,
         ...(useRange ? { start: String(startSeconds), end: String(endSeconds), fast: needsClip && fast } : {}),
         ...(page && platform === 'bilibili' ? { page: Number(page) } : {}) })
-      setImportUrl('')
-      setImportName('')
+      // 链接保留到用户确认结果弹窗后再清空
+      setPendingImport({ id: response.import_id })
       invalidate()
     } catch (importError) {
       alert(errorMessage(importError))
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const closeImportResult = () => {
+    setImportResult(null)
+    setImportUrl('')
+    setImportName('')
+  }
+
+  const retryFailed = async () => {
+    if (!importResult) return
+    try {
+      await api.retryImport(importResult.recordId)
+      setImportResult(null)
+      setPendingImport({ id: importResult.recordId })
+      invalidate()
+    } catch (retryError) {
+      alert(errorMessage(retryError))
     }
   }
 
@@ -253,49 +307,39 @@ export function AssetsPage() {
                 placeholder="例如：舞台表演，保存为舞台表演.mp4 和舞台表演.wav" />
             </div>
             <Button className="shrink-0" onClick={handleImport} disabled={!canImport}>
-              {submitting ? '提交中…' : '解析导入'}
+              {submitting ? '提交中…' : pendingImport ? '解析中…' : '解析导入'}
             </Button>
           </div>
-
-          {imports && imports.length > 0 && (
-            <ul className="divide-y divide-slate-100 rounded-lg border text-sm">
-              {imports.map((record) => (
-                <li key={record.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
-                  <div className="min-w-0">
-                    <p className="truncate text-slate-600">{record.url}</p>
-                    {record.results.some(item => item.asset_id) && <p className="text-xs text-muted-foreground">
-                      {record.results.filter(item => item.asset_id).map(item => `${item.type}: 已登记`).join(' · ')}
-                    </p>}
-                    {Array.from(new Set(record.results.filter(item => item.error).map(item => item.error))).map(message => (
-                      <p key={message} className="mt-1 break-words text-sm text-destructive" role="alert">{message}</p>
-                    ))}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <StatusBadge status={IMPORT_STATUS[record.status] ?? 'queued'} />
-                    {record.results.some((item) => item.error) && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={async () => {
-                          try {
-                            await api.retryImport(record.id)
-                            invalidate()
-                          } catch (retryError) {
-                            alert(errorMessage(retryError))
-                          }
-                        }}
-                      >
-                        <RefreshCwIcon />
-                        重试失败项
-                      </Button>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
         </CardContent>
       </Card>
+
+      {importResult && (
+        <Dialog open onOpenChange={(open) => !open && closeImportResult()}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle className={importResult.ok ? 'text-emerald-600' : 'text-destructive'}>
+                {importResult.title}
+              </DialogTitle>
+              <DialogDescription>
+                {importResult.ok ? '素材已登记到素材库。' : '请检查链接、平台或时间区间后重试。'}
+              </DialogDescription>
+            </DialogHeader>
+            {importResult.lines.length > 0 && (
+              <div className="flex flex-col gap-1">
+                {importResult.lines.map((line, index) => (
+                  <p key={index} className="break-words text-sm text-slate-600">{line}</p>
+                ))}
+              </div>
+            )}
+            <DialogFooter>
+              {importResult.canRetry && (
+                <Button variant="outline" onClick={retryFailed}>重试失败项</Button>
+              )}
+              <Button onClick={closeImportResult}>确定</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
