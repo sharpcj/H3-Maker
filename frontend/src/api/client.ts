@@ -96,6 +96,11 @@ export const api = {
   createProject: (body: { name: string; description?: string; cover_asset_id?: string | null }) =>
     request<Project>('/projects', { method: 'POST', body: JSON.stringify(body) }),
   getProject: (id: string) => request<Project>(`/projects/${id}`),
+  patchProject: (
+    id: string,
+    body: { revision: number; name?: string; description?: string; cover_asset_id?: string },
+  ) => request<Project>(`/projects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteProject: (id: string) => request<void>(`/projects/${id}`, { method: 'DELETE' }),
 
   submitRun: (projectId: string, body: { kind?: string; input?: Record<string, unknown> } = {}) =>
     request<RunAccepted>(`/projects/${projectId}/runs`, { method: 'POST', body: JSON.stringify(body) }),

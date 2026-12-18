@@ -46,7 +46,27 @@ def scheduler(app, settings: Settings) -> JobScheduler:
 
 
 @pytest.fixture()
-def project_id(client) -> str:
-    response = client.post("/api/v1/projects", json={"name": "测试项目", "description": "测试"})
+def cover_asset_id(client, scheduler) -> str:
+    """一张角色参考图的素材 ID（创建项目时作为必填封面）。"""
+    from app.png_gen import render_png
+
+    character = client.post("/api/v1/characters", json={"name": "封面素材"}).json()
+    with tempfile.TemporaryDirectory() as tmp:
+        png_path = Path(tmp) / "cover.png"
+        render_png(png_path, width=64, height=64, seed=7)
+        upload = client.post(
+            f"/api/v1/characters/{character['id']}/images",
+            files={"file": ("cover.png", png_path.read_bytes(), "image/png")},
+        )
+    assert upload.status_code == 201
+    return upload.json()["asset_id"]
+
+
+@pytest.fixture()
+def project_id(client, cover_asset_id) -> str:
+    response = client.post(
+        "/api/v1/projects",
+        json={"name": "测试项目", "description": "测试", "cover_asset_id": cover_asset_id},
+    )
     assert response.status_code == 201
     return response.json()["id"]

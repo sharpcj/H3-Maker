@@ -9,19 +9,25 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from .domain import (
     AnalysisRevision,
+    Asset,
+    CompositionRevision,
     Job,
+    JobAttempt,
     JobStatus,
     LyricsRevision,
     Project,
+    PromptRevision,
     PublishRun,
     Render,
+    Shot,
     ShotOutput,
     StoryboardRevision,
     RunStatus,
@@ -109,6 +115,94 @@ def update_project(
         )
     session.expire_all()
     return session.get(Project, project.id)
+
+
+def delete_project(session: Session, storage_root: Path, project: Project) -> None:
+    """删除项目：级联清理任务及其全部流水线数据与生成产物文件。
+
+    按外键依赖从子表到父表删除；任务引用的媒体库素材（参考音频/视频、
+    镜头驱动音频）属于用户资产，保留不删，仅清理任务生成的视频产物。
+    """
+    task_ids = [task.id for task in project.tasks]
+    storyboard_ids = (
+        list(session.execute(
+            select(StoryboardRevision.id).where(StoryboardRevision.task_id.in_(task_ids))
+        ).scalars().all())
+        if task_ids else []
+    )
+    shot_ids = (
+        list(session.execute(
+            select(Shot.id).where(Shot.storyboard_revision_id.in_(storyboard_ids))
+        ).scalars().all())
+        if storyboard_ids else []
+    )
+    run_ids = (
+        list(session.execute(
+            select(WorkflowRun.id).where(WorkflowRun.task_id.in_(task_ids))
+        ).scalars().all())
+        if task_ids else []
+    )
+    job_ids = (
+        list(session.execute(
+            select(Job.id).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids)))
+        ).scalars().all())
+        if task_ids or run_ids else []
+    )
+    render_ids = (
+        list(session.execute(
+            select(Render.id).where(Render.task_id.in_(task_ids))
+        ).scalars().all())
+        if task_ids else []
+    )
+
+    # 生成产物视频（镜头候选 + 成片）随项目删除，媒体库素材不动
+    generated_asset_ids: set[str] = set()
+    if shot_ids:
+        generated_asset_ids.update(
+            asset_id for asset_id in session.execute(
+                select(ShotOutput.video_asset_id).where(ShotOutput.shot_id.in_(shot_ids))
+            ).scalars().all() if asset_id
+        )
+    if task_ids:
+        generated_asset_ids.update(
+            asset_id for asset_id in session.execute(
+                select(Render.video_asset_id).where(Render.task_id.in_(task_ids))
+            ).scalars().all() if asset_id
+        )
+
+    # 外键依赖顺序：子表 → 父表
+    if job_ids:
+        session.execute(delete(JobAttempt).where(JobAttempt.job_id.in_(job_ids)))
+    if run_ids:
+        session.execute(delete(StepRun).where(StepRun.run_id.in_(run_ids)))
+    if render_ids:
+        session.execute(delete(PublishRun).where(PublishRun.render_id.in_(render_ids)))
+    if task_ids or run_ids:
+        session.execute(delete(Job).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids))))
+    if run_ids:
+        session.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(run_ids)))
+    if shot_ids:
+        session.execute(delete(PromptRevision).where(PromptRevision.shot_id.in_(shot_ids)))
+        session.execute(delete(ShotOutput).where(ShotOutput.shot_id.in_(shot_ids)))
+    if storyboard_ids:
+        session.execute(delete(Shot).where(Shot.storyboard_revision_id.in_(storyboard_ids)))
+    if task_ids:
+        session.execute(delete(Render).where(Render.task_id.in_(task_ids)))
+        session.execute(delete(CompositionRevision).where(CompositionRevision.task_id.in_(task_ids)))
+        session.execute(delete(StoryboardRevision).where(StoryboardRevision.task_id.in_(task_ids)))
+        session.execute(delete(LyricsRevision).where(LyricsRevision.task_id.in_(task_ids)))
+        session.execute(delete(AnalysisRevision).where(AnalysisRevision.task_id.in_(task_ids)))
+
+    for asset_id in generated_asset_ids:
+        asset = session.get(Asset, asset_id)
+        if asset is None:
+            continue
+        path = storage_root / asset.managed_path
+        if path.is_file():
+            path.unlink()
+        session.delete(asset)
+
+    session.delete(project)  # 任务经 ORM 关系级联删除
 
 
 # ---------- 任务 ----------

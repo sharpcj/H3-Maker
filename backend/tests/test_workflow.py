@@ -14,9 +14,12 @@ def _task_status(client, tid: str) -> str:
     return client.get(f"/api/v1/tasks/{tid}").json()["status"]
 
 
-def test_full_workflow(client, scheduler):
+def test_full_workflow(client, scheduler, cover_asset_id):
     # ---- 项目与任务 ----
-    project = client.post("/api/v1/projects", json={"name": "完整链路", "description": "E2E"}).json()
+    project = client.post(
+        "/api/v1/projects",
+        json={"name": "完整链路", "description": "E2E", "cover_asset_id": cover_asset_id},
+    ).json()
     pid = project["id"]
     assert "status" not in project  # 项目没有状态
 
@@ -172,8 +175,8 @@ def test_full_workflow(client, scheduler):
     assert duplicate.json()["detail"]["code"] == "duplicate_publish"
 
 
-def test_storyboard_requires_confirmation(client, scheduler):
-    project = client.post("/api/v1/projects", json={"name": "未确认"}).json()
+def test_storyboard_requires_confirmation(client, scheduler, cover_asset_id):
+    project = client.post("/api/v1/projects", json={"name": "未确认", "cover_asset_id": cover_asset_id}).json()
     audio = client.post("/api/v1/assets", files={"file": ("m.wav", make_wav(2.0), "audio/wav")}).json()
     task = client.post(
         f"/api/v1/projects/{project['id']}/tasks",

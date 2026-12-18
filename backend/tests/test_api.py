@@ -22,8 +22,67 @@ def test_create_and_get_project(client, project_id):
     assert "status" not in body  # 项目没有状态，状态属于任务
 
 
-def test_list_projects_pagination(client, project_id):
-    client.post("/api/v1/projects", json={"name": "第二个项目"})
+def test_create_project_requires_image_cover(client, cover_asset_id):
+    # 缺少封面被拒绝（Pydantic 必填校验）
+    missing = client.post("/api/v1/projects", json={"name": "无封面"})
+    assert missing.status_code == 422
+    # 封面必须是图片素材：音频素材被拒绝
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 4000)
+    audio = client.post(
+        "/api/v1/assets",
+        files={"file": ("song.wav", buf.getvalue(), "audio/wav")},
+    ).json()
+    wrong = client.post("/api/v1/projects", json={"name": "错封面", "cover_asset_id": audio["id"]})
+    assert wrong.status_code == 422
+    assert wrong.json()["detail"]["code"] == "invalid_cover"
+    # 图片素材正常创建
+    ok = client.post("/api/v1/projects", json={"name": "有封面", "cover_asset_id": cover_asset_id})
+    assert ok.status_code == 201
+    assert ok.json()["cover_asset_id"] == cover_asset_id
+
+
+def test_delete_project_cascades_tasks(client, project_id, cover_asset_id):
+    import io
+    import wave
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * 4000)
+    audio = client.post(
+        "/api/v1/assets",
+        files={"file": ("m.wav", buf.getvalue(), "audio/wav")},
+    ).json()
+    task = client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        json={"name": "任务一", "reference_audio_asset_id": audio["id"]},
+    )
+    assert task.status_code == 201
+
+    assert client.delete(f"/api/v1/projects/{project_id}").status_code == 204
+    # 项目与任务一并删除
+    assert client.get(f"/api/v1/projects/{project_id}").status_code == 404
+    assert client.get(f"/api/v1/tasks/{task.json()['id']}").status_code == 404
+    # 任务引用的媒体库素材属于用户资产，保留
+    assert client.get(f"/api/v1/assets/{audio['id']}").status_code == 200
+    # 封面素材也不受项目删除影响
+    assert client.get(f"/api/v1/assets/{cover_asset_id}").status_code == 200
+    # 不存在的项目返回 404
+    assert client.delete("/api/v1/projects/nope").status_code == 404
+
+
+def test_list_projects_pagination(client, project_id, cover_asset_id):
+    client.post("/api/v1/projects", json={"name": "第二个项目", "cover_asset_id": cover_asset_id})
     response = client.get("/api/v1/projects", params={"page": 1, "page_size": 1})
     assert response.status_code == 200
     body = response.json()

@@ -105,11 +105,6 @@ def main() -> int:
     args = parser.parse_args()
     client = Client(args.base)
 
-    # M0 基础
-    status, project = client.request("POST", "/api/v1/projects", {"name": f"E2E-{uuid.uuid4().hex[:6]}"})
-    check(status, 201, "创建项目", project)
-    project_id = project["id"]
-
     # M1 角色
     status, character = client.request("POST", "/api/v1/characters", {"name": "E2E角色", "description": "测试"})
     check(status, 201, "创建角色", character)
@@ -120,6 +115,14 @@ def main() -> int:
                                        "-i", "color=c=blue:s=64x64:d=0.1", "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"],
                                       capture_output=True, check=True).stdout, "image/png")
     check(status, 201, "上传角色参考图", image)
+
+    # M0 基础（封面必填，且须来自图片素材）
+    status, project = client.request("POST", "/api/v1/projects", {
+        "name": f"E2E-{uuid.uuid4().hex[:6]}",
+        "cover_asset_id": image["asset_id"],
+    })
+    check(status, 201, "创建项目", project)
+    project_id = project["id"]
 
     status, _ = client.request("PATCH", f"/api/v1/characters/{character['id']}/images/{image['id']}/primary")
     check(status, 200, "设为主图")

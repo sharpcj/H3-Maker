@@ -10,6 +10,7 @@ from .. import schemas, services
 from ..config import Settings
 from ..db import Database
 from ..domain import (
+    Asset,
     Job,
     JobStatus,
     Project,
@@ -80,6 +81,13 @@ def list_projects(
 
 @router.post("/projects", response_model=schemas.ProjectOut, status_code=201, tags=["projects"])
 def create_project(body: schemas.ProjectCreate, session: Session = SessionDep):
+    # 封面必须来自图片素材（角色参考图）
+    asset = session.get(Asset, body.cover_asset_id)
+    if asset is None or asset.kind != "image":
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "invalid_cover", "message": "封面必须从图片素材中选择一张图片"},
+        )
     project = services.create_project(session, body.name, body.description, body.cover_asset_id)
     return _project_out(project)
 
@@ -92,12 +100,28 @@ def get_project(project_id: str, session: Session = SessionDep):
 @router.patch("/projects/{project_id}", response_model=schemas.ProjectOut, tags=["projects"])
 def update_project(project_id: str, body: schemas.ProjectUpdate, session: Session = SessionDep):
     project = services.get_project_or_404(session, project_id)
+    if body.cover_asset_id is not None:
+        # 与创建一致：封面必须来自图片素材
+        asset = session.get(Asset, body.cover_asset_id)
+        if asset is None or asset.kind != "image":
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "invalid_cover", "message": "封面必须从图片素材中选择一张图片"},
+            )
     updated = services.update_project(
         session, project,
         revision=body.revision, name=body.name, description=body.description,
         cover_asset_id=body.cover_asset_id,
     )
     return _project_out(updated)
+
+
+@router.delete("/projects/{project_id}", status_code=204, tags=["projects"])
+def remove_project(project_id: str, request: Request, session: Session = SessionDep):
+    """删除项目及其下全部任务与生成产物。"""
+    project = services.get_project_or_404(session, project_id)
+    settings: Settings = request.app.state.settings
+    services.delete_project(session, settings.data_dir, project)
 
 
 # ---------- 运行 ----------

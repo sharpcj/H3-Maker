@@ -82,10 +82,10 @@ def run(scheduler):
     scheduler.run_once(); scheduler._wait_in_flight()
 
 
-def test_audio_prepare_generate_and_original_song_render(client, scheduler, tmp_path):
+def test_audio_prepare_generate_and_original_song_render(client, scheduler, tmp_path, cover_asset_id):
     source = wav_file(tmp_path / 'original.wav', [(2.125, 10000)])
     original_bytes = source.read_bytes()
-    project = client.post('/api/v1/projects', json={'name': '音乐 MV'}).json()
+    project = client.post('/api/v1/projects', json={'name': '音乐 MV', 'cover_asset_id': cover_asset_id}).json()
     source_asset = client.post('/api/v1/assets', files={'file': ('原曲.wav', original_bytes, 'audio/wav')}).json()
     task = client.post(f"/api/v1/projects/{project['id']}/tasks", json={
         'name': '帧时间轴', 'reference_audio_asset_id': source_asset['id'], 'prompt': '演唱'}).json()
@@ -180,12 +180,12 @@ def test_audio_schema_migration_preserves_legacy_shots(tmp_path):
     migrate('upgrade', 'head')
 
 
-def test_analysis_stays_local_when_mock_is_default(client, scheduler, tmp_path):
+def test_analysis_stays_local_when_mock_is_default(client, scheduler, tmp_path, cover_asset_id):
     client.post('/api/v1/providers', json={'capability': 'audio_analysis', 'adapter_type': 'mock_audio_analysis',
                                           'name': '模拟语义分析', 'config': {}, 'is_default': True})
     source = wav_file(tmp_path / 'song.wav', [(1, 12000)])
     asset = client.post('/api/v1/assets', files={'file': ('song.wav', source.read_bytes(), 'audio/wav')}).json()
-    project = client.post('/api/v1/projects', json={'name': 'local'}).json()
+    project = client.post('/api/v1/projects', json={'name': 'local', 'cover_asset_id': cover_asset_id}).json()
     task = client.post(f"/api/v1/projects/{project['id']}/tasks", json={'name': 'local', 'reference_audio_asset_id': asset['id']}).json()
     client.post(f"/api/v1/tasks/{task['id']}/analysis"); run(scheduler)
     analysis = client.get(f"/api/v1/tasks/{task['id']}/analysis-revisions").json()[0]
