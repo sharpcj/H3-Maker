@@ -1,8 +1,9 @@
-import { useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRightIcon, FolderKanbanIcon, ImageIcon, PlusIcon } from 'lucide-react'
+import { ArrowRightIcon, CheckIcon, FolderKanbanIcon, ImageIcon, PencilIcon, PlusIcon } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 
-import { errorMessage, useCreateProject, useProjects } from '@/api/hooks'
+import { errorMessage, useCharacters, useCreateProject, useProjects } from '@/api/hooks'
 import { api } from '@/api/client'
 import {
   EmptyState,
@@ -24,41 +25,36 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
-import { formatTime } from '@/lib/utils'
+import { cn, formatTime } from '@/lib/utils'
+import type { Character, CharacterImage, Project } from '@/api/types'
 
 export function ProjectsPage() {
   const { data, isLoading, error } = useProjects()
   const createProject = useCreateProject()
+  const { data: characters, isLoading: charactersLoading } = useCharacters()
+  const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [coverFile, setCoverFile] = useState<File | null>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [coverAssetId, setCoverAssetId] = useState<string | null>(null)
+  const [coverEdit, setCoverEdit] = useState<Project | null>(null)
+  const [coverChoice, setCoverChoice] = useState<string | null>(null)
+  const [savingCover, setSavingCover] = useState(false)
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!name.trim()) return
-    try {
-      // 封面图先上传为素材，再随项目创建带上素材 ID
-      let coverAssetId: string | null = null
-      if (coverFile) {
-        const asset = await api.uploadAsset(coverFile)
-        coverAssetId = asset.id
-      }
-      createProject.mutate(
-        { name: name.trim(), description: description.trim(), cover_asset_id: coverAssetId },
-        {
-          onSuccess: () => {
-            setName('')
-            setDescription('')
-            setCoverFile(null)
-            setOpen(false)
-          },
+    if (!name.trim() || !coverAssetId) return
+    createProject.mutate(
+      { name: name.trim(), description: description.trim(), cover_asset_id: coverAssetId },
+      {
+        onSuccess: () => {
+          setName('')
+          setDescription('')
+          setCoverAssetId(null)
+          setOpen(false)
         },
-      )
-    } catch (uploadError) {
-      alert(errorMessage(uploadError))
-    }
+      },
+    )
   }
 
   return (
@@ -101,30 +97,13 @@ export function ProjectsPage() {
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <Label>封面图</Label>
-                  <div className="flex items-center gap-3">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => fileInputRef.current?.click()}
-                    >
-                      <ImageIcon />
-                      {coverFile ? '更换图片' : '选择图片'}
-                    </Button>
-                    {coverFile && (
-                      <span className="min-w-0 truncate text-xs text-muted-foreground">
-                        {coverFile.name}
-                      </span>
-                    )}
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(event) => setCoverFile(event.target.files?.[0] ?? null)}
-                    />
-                  </div>
+                  <Label>封面图 *</Label>
+                  <CoverPicker
+                    characters={characters ?? []}
+                    loading={charactersLoading}
+                    value={coverAssetId}
+                    onChange={setCoverAssetId}
+                  />
                 </div>
                 {createProject.isError && (
                   <p className="text-sm text-red-600">{errorMessage(createProject.error)}</p>
@@ -133,7 +112,7 @@ export function ProjectsPage() {
                   <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
                     取消
                   </Button>
-                  <Button type="submit" disabled={createProject.isPending || !name.trim()}>
+                  <Button type="submit" disabled={createProject.isPending || !name.trim() || !coverAssetId}>
                     {createProject.isPending ? '创建中…' : '创建项目'}
                   </Button>
                 </DialogFooter>
@@ -178,6 +157,19 @@ export function ProjectsPage() {
                     <span className="text-[11px]">暂无封面</span>
                   </div>
                 )}
+                <button
+                  type="button"
+                  title="更换封面"
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setCoverChoice(project.cover_asset_id)
+                    setCoverEdit(project)
+                  }}
+                  className="absolute right-2 top-2 rounded-full bg-black/45 p-1.5 text-white transition-colors hover:bg-black/70"
+                >
+                  <PencilIcon className="size-3.5" />
+                </button>
               </div>
               <div className="flex flex-col gap-0.5 p-3">
                 <h2 className="truncate text-sm font-semibold group-hover:text-indigo-700">
@@ -195,6 +187,250 @@ export function ProjectsPage() {
           ))}
         </div>
       )}
+
+      <Dialog open={Boolean(coverEdit)} onOpenChange={(open) => !open && setCoverEdit(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>更换封面 · {coverEdit?.name}</DialogTitle>
+            <DialogDescription>从图片素材中选择一张作为项目封面。</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-1.5">
+            <CoverPicker
+              characters={characters ?? []}
+              loading={charactersLoading}
+              value={coverChoice}
+              onChange={setCoverChoice}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCoverEdit(null)}>取消</Button>
+            <Button
+              disabled={!coverChoice || savingCover}
+              onClick={async () => {
+                if (!coverEdit || !coverChoice) return
+                setSavingCover(true)
+                try {
+                  await api.patchProject(coverEdit.id, {
+                    revision: coverEdit.revision,
+                    cover_asset_id: coverChoice,
+                  })
+                  setCoverEdit(null)
+                  queryClient.invalidateQueries({ queryKey: ['projects'] })
+                } catch (coverError) {
+                  alert(errorMessage(coverError))
+                } finally {
+                  setSavingCover(false)
+                }
+              }}
+            >
+              {savingCover ? '保存中…' : '保存'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
+  )
+}
+
+/** 封面选择器：按图片素材层级逐级钻取（角色 → 分组 → 图片）单选一张 */
+function CoverPicker({
+  characters,
+  loading,
+  value,
+  onChange,
+}: {
+  characters: Character[]
+  loading: boolean
+  value: string | null
+  onChange: (assetId: string) => void
+}) {
+  const [characterId, setCharacterId] = useState<string | null>(null)
+  // null = 显示分组列表；'ungrouped' 或分组 id = 显示该分组图片
+  const [groupId, setGroupId] = useState<string | null>(null)
+
+  const candidates = characters.filter((character) => character.images.length > 0)
+  const selChar = candidates.find((character) => character.id === characterId) ?? null
+
+  // 分组入口（含未分组），与图片素材页一致：未分组固定首位
+  const groupEntries: { key: string; name: string; images: CharacterImage[] }[] = []
+  if (selChar) {
+    const ungrouped = selChar.images.filter((image) => !image.group_id)
+    if (ungrouped.length) groupEntries.push({ key: 'ungrouped', name: '未分组', images: ungrouped })
+    for (const group of selChar.groups) {
+      const images = selChar.images.filter((image) => image.group_id === group.id)
+      if (images.length) groupEntries.push({ key: group.id, name: group.name, images })
+    }
+  }
+
+  // 预选封面所在的角色/分组自动钻取到位（更换封面弹窗打开时）
+  useEffect(() => {
+    if (!value) return
+    const char = candidates.find((c) => c.images.some((img) => img.asset_id === value))
+    if (!char) return
+    const img = char.images.find((i) => i.asset_id === value)
+    setCharacterId(char.id)
+    setGroupId(img?.group_id ?? 'ungrouped')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, characters])
+
+  if (loading) return <Skeleton className="h-28 w-full rounded-lg" />
+  if (candidates.length === 0) {
+    return (
+      <p className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-muted-foreground">
+        图片素材还没有参考图，请先到「图片素材」页上传后再选择封面。
+      </p>
+    )
+  }
+
+  const pickCharacter = (char: Character) => {
+    setCharacterId(char.id)
+    // 角色没有分组时直接进入图片层
+    setGroupId(char.groups.length === 0 ? 'ungrouped' : null)
+  }
+
+  const currentImages = selChar && groupId
+    ? selChar.images.filter((image) => (groupId === 'ungrouped' ? !image.group_id : image.group_id === groupId))
+    : []
+  const selectedInView = value && currentImages.some((image) => image.asset_id === value)
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-1 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            setCharacterId(null)
+            setGroupId(null)
+          }}
+          className={cn(
+            'transition-colors',
+            selChar ? 'text-indigo-600 hover:underline' : 'font-medium text-foreground',
+          )}
+        >
+          全部角色
+        </button>
+        {selChar && (
+          <>
+            <span className="text-slate-300">/</span>
+            <button
+              type="button"
+              onClick={() => setGroupId(null)}
+              className={cn(
+                'transition-colors',
+                groupId ? 'text-indigo-600 hover:underline' : 'font-medium text-foreground',
+              )}
+            >
+              {selChar.name}
+            </button>
+          </>
+        )}
+        {selChar && groupId && (
+          <>
+            <span className="text-slate-300">/</span>
+            <span className="font-medium text-foreground">
+              {groupEntries.find((entry) => entry.key === groupId)?.name ?? '未分组'}
+            </span>
+          </>
+        )}
+      </div>
+
+      {!selChar && (
+        <div className="grid max-h-52 grid-cols-2 gap-2 overflow-y-auto">
+          {candidates.map((character) => (
+            <PickTile
+              key={character.id}
+              name={character.name}
+              count={character.images.length}
+              thumb={character.images.find((img) => img.is_primary) ?? character.images[0]}
+              onClick={() => pickCharacter(character)}
+            />
+          ))}
+        </div>
+      )}
+
+      {selChar && !groupId && (
+        <div className="grid max-h-52 grid-cols-2 gap-2 overflow-y-auto">
+          {groupEntries.map((entry) => (
+            <PickTile
+              key={entry.key}
+              name={entry.name}
+              count={entry.images.length}
+              thumb={entry.images[0]}
+              onClick={() => setGroupId(entry.key)}
+            />
+          ))}
+        </div>
+      )}
+
+      {selChar && groupId && (
+        <>
+          <div className="grid max-h-44 grid-cols-5 gap-2 overflow-y-auto rounded-lg border p-2">
+            {currentImages.map((image) => (
+              <button
+                key={image.id}
+                type="button"
+                onClick={() => onChange(image.asset_id)}
+                className={cn(
+                  'relative aspect-square overflow-hidden rounded-md border-2 transition-colors',
+                  value === image.asset_id ? 'border-primary' : 'border-transparent hover:border-slate-300',
+                )}
+              >
+                <img
+                  src={api.assetContentUrl(image.asset_id)}
+                  alt={selChar.name}
+                  loading="lazy"
+                  className="h-full w-full object-cover"
+                />
+                {value === image.asset_id && (
+                  <CheckIcon className="absolute right-1 top-1 size-4 rounded-full bg-primary p-0.5 text-primary-foreground" />
+                )}
+              </button>
+            ))}
+          </div>
+          {selectedInView && (
+            <p className="text-xs text-muted-foreground">
+              已选：{selChar.name} · {groupEntries.find((entry) => entry.key === groupId)?.name ?? '未分组'}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+/** 角色/分组层级磁贴：缩略图 + 名称 + 数量 */
+function PickTile({
+  name,
+  count,
+  thumb,
+  onClick,
+}: {
+  name: string
+  count: number
+  thumb: CharacterImage | undefined
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex items-center gap-2.5 rounded-lg border p-2 text-left transition-colors hover:border-primary"
+    >
+      {thumb ? (
+        <img
+          src={api.assetContentUrl(thumb.asset_id)}
+          alt={name}
+          className="size-12 shrink-0 rounded-md object-cover"
+        />
+      ) : (
+        <div className="flex size-12 shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-300">
+          <ImageIcon className="size-5" />
+        </div>
+      )}
+      <div className="min-w-0">
+        <p className="truncate text-sm font-medium">{name}</p>
+        <p className="text-xs text-muted-foreground">{count} 张</p>
+      </div>
+    </button>
   )
 }

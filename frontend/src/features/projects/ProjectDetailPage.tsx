@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { ClapperboardIcon, FlaskConicalIcon, PlusIcon } from 'lucide-react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ClapperboardIcon, FlaskConicalIcon, PlusIcon, Trash2Icon } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 
 import {
   errorMessage,
@@ -11,6 +12,7 @@ import {
   useProjectTasks,
   useSubmitRun,
 } from '@/api/hooks'
+import { api } from '@/api/client'
 import {
   EmptyState,
   PageHeader,
@@ -53,7 +55,24 @@ export function ProjectDetailPage() {
   const { data: project } = useProject(projectId)
   const { data: tasks, isLoading, error } = useProjectTasks(projectId)
   const submitRun = useSubmitRun(projectId)
+  const queryClient = useQueryClient()
+  const navigate = useNavigate()
   const [createOpen, setCreateOpen] = useState(false)
+  const [deleteOpen, setDeleteOpen] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+
+  const handleDeleteProject = async () => {
+    if (!projectId) return
+    setDeleting(true)
+    try {
+      await api.deleteProject(projectId)
+      queryClient.invalidateQueries({ queryKey: ['projects'] })
+      navigate('/')
+    } catch (deleteError) {
+      alert(errorMessage(deleteError))
+      setDeleting(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -70,6 +89,14 @@ export function ProjectDetailPage() {
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
+              className="text-red-600 hover:bg-red-50 hover:text-red-700"
+              onClick={() => setDeleteOpen(true)}
+            >
+              <Trash2Icon />
+              删除项目
+            </Button>
+            <Button
+              variant="outline"
               onClick={() => submitRun.mutate({ stages: 3, stage_seconds: 0.4 })}
               disabled={submitRun.isPending}
             >
@@ -83,6 +110,30 @@ export function ProjectDetailPage() {
           </div>
         }
       />
+
+      <Dialog open={deleteOpen} onOpenChange={(open) => !open && !deleting && setDeleteOpen(false)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-destructive">删除项目</DialogTitle>
+            <DialogDescription>
+              此操作无法恢复。将删除项目「{project?.name}」下的全部内容：
+            </DialogDescription>
+          </DialogHeader>
+          <ul className="list-disc space-y-1 pl-5 text-sm text-slate-600">
+            <li>全部视频制作任务（当前 {tasks?.length ?? 0} 个）及其分析、分镜、合成等记录</li>
+            <li>任务生成的视频产物（镜头候选、成片）</li>
+          </ul>
+          <p className="text-xs text-muted-foreground">媒体库中的音频、视频素材不会受影响。</p>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>
+              取消
+            </Button>
+            <Button variant="destructive" disabled={deleting} onClick={handleDeleteProject}>
+              {deleting ? '删除中…' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {submitRun.isError && (
         <p className="text-sm text-red-600">{errorMessage(submitRun.error)}</p>
       )}
