@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeftIcon,
+  CheckIcon,
   ChevronDownIcon,
   FolderIcon,
   FolderInputIcon,
@@ -525,12 +526,14 @@ function GroupTargetDropdown({
             </p>
             <button
               className={cn(
-                'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-slate-50',
+                'flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-sm hover:bg-slate-50',
                 value === '' && 'bg-indigo-50 text-indigo-700',
               )}
               onClick={() => { onChange(''); setOpen(false) }}
             >
-              未分组
+              <ImagePlusIcon className="size-3.5 shrink-0 text-slate-400" />
+              <span className="min-w-0 flex-1 truncate">未分组</span>
+              {value === '' && <CheckIcon className="size-4 shrink-0 text-indigo-600" />}
             </button>
             {character.groups.map((group) => (
               <div
@@ -554,6 +557,7 @@ function GroupTargetDropdown({
                 >
                   {group.name}
                 </button>
+                {value === group.id && <CheckIcon className="size-4 shrink-0 text-indigo-600" />}
               </div>
             ))}
           </div>
