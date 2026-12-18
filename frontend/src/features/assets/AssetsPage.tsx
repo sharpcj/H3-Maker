@@ -321,7 +321,7 @@ export function AssetsPage() {
                 {importResult.title}
               </DialogTitle>
               <DialogDescription>
-                {importResult.ok ? '素材已登记到素材库。' : '请检查链接、平台或时间区间后重试。'}
+                {importResult.ok ? '素材已登记到媒体库。' : '请检查链接、平台或时间区间后重试。'}
               </DialogDescription>
             </DialogHeader>
             {importResult.lines.length > 0 && (
@@ -343,7 +343,7 @@ export function AssetsPage() {
 
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle>素材库（{data?.meta.total ?? 0}）</CardTitle>
+          <CardTitle>媒体库（{data?.meta.total ?? 0}）</CardTitle>
           <Select value={kind || NONE_VALUE} onValueChange={(value) => setKind(value === NONE_VALUE ? '' : value)}>
             <SelectTrigger className="w-32">
               <SelectValue placeholder="全部类型" />

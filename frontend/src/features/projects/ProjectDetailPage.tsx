@@ -369,7 +369,7 @@ function CreateTaskDialog({
             <div className="flex flex-col gap-1.5">
               <Label>参考视频（最多 3 段）</Label>
               {videoAssets.length === 0 ? (
-                <p className="text-xs text-muted-foreground">素材库暂无视频。</p>
+                <p className="text-xs text-muted-foreground">媒体库暂无视频。</p>
               ) : (
                 <ul className="max-h-28 space-y-1 overflow-y-auto">
                   {videoAssets.map((asset) => (

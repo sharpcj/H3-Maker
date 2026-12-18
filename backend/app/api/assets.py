@@ -276,6 +276,8 @@ def list_assets(
     page_size: int = Query(50, ge=1, le=200),
 ):
     stmt = select(Asset).order_by(Asset.created_at.desc())
+    # 图片素材页上传/生成的参考图归角色管理，不在媒体库列表显示
+    stmt = stmt.where(Asset.id.not_in(select(CharacterImage.asset_id)))
     if kind:
         stmt = stmt.where(Asset.kind == kind)
     items, total = paginate_query(session, stmt, page, page_size)

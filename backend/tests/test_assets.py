@@ -60,6 +60,21 @@ def test_delete_asset(client):
     assert client.get(f"/api/v1/assets/{asset_id}").status_code == 404
 
 
+def test_asset_list_excludes_character_images(client, scheduler):
+    # 角色参考图归图片素材页管理，不出现在媒体库列表
+    character = client.post("/api/v1/characters", json={"name": "排除测试"}).json()
+    cid = character["id"]
+    upload = client.post(
+        f"/api/v1/characters/{cid}/images",
+        files={"file": ("ref.png", make_png(2), "image/png")},
+    )
+    image_asset_id = upload.json()["asset_id"]
+    audio = client.post("/api/v1/assets", files={"file": ("song.wav", make_wav(), "audio/wav")})
+    listed = {item["id"] for item in client.get("/api/v1/assets").json()["items"]}
+    assert image_asset_id not in listed
+    assert audio.json()["id"] in listed
+
+
 def test_upload_asset_rejects_image_and_unknown(client):
     # 媒体素材仅支持音频与视频：图片被拒绝
     response = client.post("/api/v1/assets", files={"file": ("pic.png", make_png(2), "image/png")})
