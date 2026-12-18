@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { FilmIcon, LinkIcon, Trash2Icon, UploadIcon } from 'lucide-react'
+import { FilmIcon, LinkIcon, PencilIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
 import { errorMessage, useAssets } from '@/api/hooks'
@@ -106,6 +106,7 @@ export function AssetsPage() {
   const [fast, setFast] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [preview, setPreview] = useState<{ id: string; kind: string; name: string } | null>(null)
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null)
   const [pendingImport, setPendingImport] = useState<{ id: string } | null>(null)
   const [importResult, setImportResult] = useState<
     null | { ok: boolean; title: string; lines: string[]; canRetry: boolean; recordId: string }
@@ -184,6 +185,17 @@ export function AssetsPage() {
     }
     invalidate()
     if (failed.length) alert(`部分文件上传失败：\n${failed.join('\n')}`)
+  }
+
+  const handleRename = async () => {
+    if (!renaming?.name.trim()) return
+    try {
+      await api.renameAsset(renaming.id, renaming.name.trim())
+      setRenaming(null)
+      invalidate()
+    } catch (renameError) {
+      alert(errorMessage(renameError))
+    }
   }
 
   const handleImport = async () => {
@@ -341,6 +353,27 @@ export function AssetsPage() {
         </Dialog>
       )}
 
+      <Dialog open={Boolean(renaming)} onOpenChange={(open) => !open && setRenaming(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>重命名素材</DialogTitle>
+            <DialogDescription>仅修改显示名称，不影响文件内容。</DialogDescription>
+          </DialogHeader>
+          <Input
+            value={renaming?.name ?? ''}
+            maxLength={200}
+            autoFocus
+            onChange={(event) => setRenaming((current) => (current ? { ...current, name: event.target.value } : current))}
+            onKeyDown={(event) => event.key === 'Enter' && handleRename()}
+            placeholder="输入新名称"
+          />
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRenaming(null)}>取消</Button>
+            <Button onClick={handleRename} disabled={!renaming?.name.trim()}>保存</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle>媒体库（{data?.meta.total ?? 0}）</CardTitle>
@@ -410,6 +443,14 @@ export function AssetsPage() {
                             预览
                           </Button>
                         )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setRenaming({ id: asset.id, name: asset.original_name })}
+                        >
+                          <PencilIcon />
+                          重命名
+                        </Button>
                         <Button
                           variant="ghost"
                           size="sm"

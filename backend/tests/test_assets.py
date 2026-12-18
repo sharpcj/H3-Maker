@@ -60,6 +60,19 @@ def test_delete_asset(client):
     assert client.get(f"/api/v1/assets/{asset_id}").status_code == 404
 
 
+def test_rename_asset(client):
+    response = client.post("/api/v1/assets", files={"file": ("song.wav", make_wav(), "audio/wav")})
+    asset_id = response.json()["id"]
+    # 正常重命名（去除首尾空格）
+    renamed = client.patch(f"/api/v1/assets/{asset_id}", json={"name": " 我的歌 "})
+    assert renamed.status_code == 200
+    assert renamed.json()["original_name"] == "我的歌"
+    # 空白名称被拒绝
+    assert client.patch(f"/api/v1/assets/{asset_id}", json={"name": "   "}).status_code == 422
+    # 不存在的素材返回 404
+    assert client.patch("/api/v1/assets/nope", json={"name": "x"}).status_code == 404
+
+
 def test_asset_list_excludes_character_images(client, scheduler):
     # 角色参考图归图片素材页管理，不出现在媒体库列表
     character = client.post("/api/v1/characters", json={"name": "排除测试"}).json()

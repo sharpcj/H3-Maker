@@ -177,6 +177,10 @@ class ImageGenerate(BaseModel):
     group_id: str | None = None
 
 
+class AssetUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
 class CharacterGroupCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
 

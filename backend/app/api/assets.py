@@ -307,6 +307,17 @@ def get_asset(asset_id: str, session: Session = SessionDep):
     return _asset_out(asset_or_404(session, asset_id))
 
 
+@router.patch("/assets/{asset_id}", tags=["assets"])
+def rename_asset(asset_id: str, body: schemas.AssetUpdate, session: Session = SessionDep):
+    """重命名素材显示名称（不改磁盘文件）。"""
+    asset = asset_or_404(session, asset_id)
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail={"code": "invalid_name", "message": "名称不能为空"})
+    asset.original_name = name
+    return _asset_out(asset)
+
+
 @router.delete("/assets/{asset_id}", status_code=204, tags=["assets"])
 def remove_asset(asset_id: str, request: Request, session: Session = SessionDep):
     delete_asset(session, _storage(request), asset_or_404(session, asset_id))

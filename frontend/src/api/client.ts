@@ -176,6 +176,8 @@ export const api = {
   listAssets: (params: { kind?: string } = {}) =>
     request<{ items: Asset[]; meta: { total: number } }>(`/assets${qs(params)}`),
   uploadAsset: (file: File) => upload<Asset>('/assets', file),
+  renameAsset: (id: string, name: string) =>
+    request<Asset>(`/assets/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) }),
   deleteAsset: (id: string) => request<void>(`/assets/${id}`, { method: 'DELETE' }),
   assetContentUrl: (id: string) => `${BASE}/assets/${id}/content`,
 
