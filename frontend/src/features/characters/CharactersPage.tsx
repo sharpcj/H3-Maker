@@ -46,7 +46,7 @@ export function CharactersPage() {
     <div className="flex flex-col gap-6">
       <PageHeader
         title="图片素材"
-        description="角色参考图用于镜头生成时保持形象一致；支持上传与 AI 生成。"
+        description="参考图用于镜头生成时保持形象一致；支持上传与 AI 生成。"
         actions={
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
