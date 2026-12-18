@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeftIcon,
+  ChevronDownIcon,
   FolderIcon,
   FolderInputIcon,
   FolderPlusIcon,
@@ -30,18 +31,9 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import type { Character, CharacterImage } from '@/api/types'
-
-const NONE_VALUE = '__none__'
 
 export function CharacterDetailPage() {
   const { characterId } = useParams<{ characterId: string }>()
@@ -57,8 +49,6 @@ export function CharacterDetailPage() {
   >(null)
   const [moveTarget, setMoveTarget] = useState<CharacterImage | null>(null)
   const [preview, setPreview] = useState<CharacterImage | null>(null)
-  const [dragGroupId, setDragGroupId] = useState<string | null>(null)
-  const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['character', characterId] })
@@ -145,17 +135,12 @@ export function CharacterDetailPage() {
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-3">
           <CardTitle className="text-base">参考图（{character.images.length}）</CardTitle>
           <div className="flex flex-wrap items-center gap-2">
-            <Select value={targetGroup || NONE_VALUE} onValueChange={(value) => setTargetGroup(value === NONE_VALUE ? '' : value)}>
-              <SelectTrigger className="h-9 w-36">
-                <SelectValue placeholder="上传到分组" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>未分组</SelectItem>
-                {character.groups.map((group) => (
-                  <SelectItem key={group.id} value={group.id}>{group.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <GroupTargetDropdown
+              character={character}
+              value={targetGroup}
+              onChange={setTargetGroup}
+              onReorder={(ids) => run(() => api.reorderCharacterGroups(character.id, ids))}
+            />
             <input
               ref={fileRef}
               type="file"
@@ -237,13 +222,6 @@ export function CharacterDetailPage() {
               }
               onReorderImages={(ids) => run(() => api.reorderCharacterImages(character.id, group.id, ids))}
               onPreview={setPreview}
-              groupHandle
-              dragging={dragGroupId === group.id}
-              dragOver={dragOverGroupId === group.id && dragGroupId !== null && dragGroupId !== group.id}
-              onGroupDragStart={() => setDragGroupId(group.id)}
-              onGroupDragEnd={() => { setDragGroupId(null); setDragOverGroupId(null) }}
-              onGroupDragEnter={() => setDragOverGroupId(group.id)}
-              onGroupDrop={() => dropGroupOn(group.id)}
             />
           ))}
 
@@ -304,19 +282,6 @@ export function CharacterDetailPage() {
       alert(errorMessage(actionError))
     }
   }
-
-  function dropGroupOn(targetId: string) {
-    setDragOverGroupId(null)
-    const sourceId = dragGroupId
-    setDragGroupId(null)
-    if (!character || !sourceId || sourceId === targetId) return
-    const ids = character.groups.map((group) => group.id)
-    const from = ids.indexOf(sourceId)
-    const to = ids.indexOf(targetId)
-    if (from < 0 || to < 0) return
-    ids.splice(to, 0, ...ids.splice(from, 1))
-    run(() => api.reorderCharacterGroups(character.id, ids))
-  }
 }
 
 // ---------- 分组区块 ----------
@@ -332,13 +297,6 @@ function ImageSection({
   onPreview,
   onRename,
   onDeleteGroup,
-  groupHandle,
-  dragging,
-  dragOver,
-  onGroupDragStart,
-  onGroupDragEnd,
-  onGroupDragEnter,
-  onGroupDrop,
 }: {
   title: string
   count: number
@@ -350,13 +308,6 @@ function ImageSection({
   onPreview: (image: CharacterImage) => void
   onRename?: () => void
   onDeleteGroup?: () => void
-  groupHandle?: boolean
-  dragging?: boolean
-  dragOver?: boolean
-  onGroupDragStart?: () => void
-  onGroupDragEnd?: () => void
-  onGroupDragEnter?: () => void
-  onGroupDrop?: () => void
 }) {
   const [dragImageId, setDragImageId] = useState<string | null>(null)
   const [overImageId, setOverImageId] = useState<string | null>(null)
@@ -375,27 +326,8 @@ function ImageSection({
   }
 
   return (
-    <section
-      className={cn(
-        'flex flex-col gap-2.5 rounded-xl transition-colors',
-        dragOver && 'bg-indigo-50/60 ring-2 ring-indigo-300',
-        dragging && 'opacity-40',
-      )}
-      onDragOver={onGroupDragEnter ? (event) => { event.preventDefault(); onGroupDragEnter() } : undefined}
-      onDrop={onGroupDrop ? (event) => { event.preventDefault(); onGroupDrop() } : undefined}
-    >
+    <section className="flex flex-col gap-2.5">
       <div className="flex items-center gap-2">
-        {groupHandle && (
-          <span
-            draggable
-            title="拖拽排序"
-            onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; onGroupDragStart?.() }}
-            onDragEnd={onGroupDragEnd}
-            className="-ml-1 cursor-grab rounded p-0.5 text-slate-300 hover:bg-slate-100 hover:text-slate-500 active:cursor-grabbing"
-          >
-            <GripVerticalIcon className="size-4" />
-          </span>
-        )}
         <FolderIcon className="size-4 text-slate-400" />
         <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
         <span className="text-xs text-muted-foreground">{count} 张</span>
@@ -539,6 +471,95 @@ function OverlayButton({
     >
       {children}
     </button>
+  )
+}
+
+// ---------- 分组下拉（选择上传目标 + 拖拽排序） ----------
+
+function GroupTargetDropdown({
+  character,
+  value,
+  onChange,
+  onReorder,
+}: {
+  character: Character
+  value: string
+  onChange: (value: string) => void
+  onReorder: (ids: string[]) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [dragId, setDragId] = useState<string | null>(null)
+  const [overId, setOverId] = useState<string | null>(null)
+  const current = character.groups.find((group) => group.id === value)
+
+  const dropOn = (targetId: string) => {
+    setOverId(null)
+    const sourceId = dragId
+    setDragId(null)
+    if (!sourceId || sourceId === targetId) return
+    const ids = character.groups.map((group) => group.id)
+    const from = ids.indexOf(sourceId)
+    const to = ids.indexOf(targetId)
+    if (from < 0 || to < 0) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    onReorder(ids)
+  }
+
+  return (
+    <div className="relative">
+      <Button
+        size="sm"
+        variant="outline"
+        className="h-9 w-36 justify-between font-normal"
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="truncate">{current?.name ?? '未分组'}</span>
+        <ChevronDownIcon className="size-4 shrink-0 text-slate-400" />
+      </Button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
+          <div className="absolute left-0 top-full z-50 mt-1 w-44 rounded-lg border bg-white p-1 shadow-lg">
+            <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-muted-foreground">
+              点击选择上传目标；拖拽分组可调整顺序
+            </p>
+            <button
+              className={cn(
+                'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm hover:bg-slate-50',
+                value === '' && 'bg-indigo-50 text-indigo-700',
+              )}
+              onClick={() => { onChange(''); setOpen(false) }}
+            >
+              未分组
+            </button>
+            {character.groups.map((group) => (
+              <div
+                key={group.id}
+                draggable
+                onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; setDragId(group.id) }}
+                onDragEnd={() => { setDragId(null); setOverId(null) }}
+                onDragOver={(event) => { event.preventDefault(); if (group.id !== dragId) setOverId(group.id) }}
+                onDrop={(event) => { event.preventDefault(); dropOn(group.id) }}
+                className={cn(
+                  'flex cursor-grab items-center gap-1.5 rounded-md px-2 py-1.5 text-sm hover:bg-slate-50 active:cursor-grabbing',
+                  value === group.id && 'bg-indigo-50 text-indigo-700',
+                  dragId === group.id && 'opacity-40',
+                  overId === group.id && dragId !== null && dragId !== group.id && 'ring-2 ring-indigo-300',
+                )}
+              >
+                <GripVerticalIcon className="size-3.5 shrink-0 text-slate-300" />
+                <button
+                  className="min-w-0 flex-1 truncate text-left"
+                  onClick={() => { if (dragId) return; onChange(group.id); setOpen(false) }}
+                >
+                  {group.name}
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 
