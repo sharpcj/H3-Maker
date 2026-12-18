@@ -223,6 +223,13 @@ export function CharacterDetailPage() {
               }
               onReorderImages={(ids) => run(() => api.reorderCharacterImages(character.id, group.id, ids))}
               onPreview={setPreview}
+              onRename={() => setGroupDialog({ mode: 'rename', id: group.id, name: group.name })}
+              onDeleteGroup={() => {
+                if (!confirm(`删除分组「${group.name}」？组内图片会移到未分组，不会被删除。`)) return
+                run(async () => {
+                  await api.deleteCharacterGroup(character.id, group.id)
+                })
+              }}
             />
           ))}
 
