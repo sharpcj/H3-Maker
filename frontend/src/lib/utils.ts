@@ -14,10 +14,11 @@ export function formatDuration(ms: number | null | undefined): string {
   return minutes > 0 ? `${minutes}:${seconds.toFixed(1).padStart(4, '0')}` : `${seconds.toFixed(1)}s`
 }
 
-/** ISO 时间 → 本地短格式 */
+/** ISO 时间 → 本地短格式（后端存 naive UTC：无时区后缀时按 UTC 解析，避免显示偏差） */
 export function formatTime(iso: string | null | undefined): string {
   if (!iso) return '—'
-  return new Date(iso).toLocaleString(undefined, {
+  const normalized = /(?:Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`
+  return new Date(normalized).toLocaleString(undefined, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',

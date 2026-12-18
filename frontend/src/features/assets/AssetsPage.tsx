@@ -34,7 +34,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { formatDuration } from '@/lib/utils'
+import { formatDuration, formatTime } from '@/lib/utils'
 
 const NONE_VALUE = '__none__'
 
@@ -406,6 +406,7 @@ export function AssetsPage() {
                   <TableHead>大小</TableHead>
                   <TableHead>时长 / 分辨率</TableHead>
                   <TableHead>来源</TableHead>
+                  <TableHead>创建时间</TableHead>
                   <TableHead className="text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
@@ -430,6 +431,7 @@ export function AssetsPage() {
                     <TableCell className="text-xs text-muted-foreground">
                       {asset.source === 'douyin_import' ? '抖音导入' : asset.source === 'upload' ? '上传' : asset.source}
                     </TableCell>
+                    <TableCell className="text-xs text-muted-foreground">{formatTime(asset.created_at)}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-1">
                         {(asset.kind === 'audio' || asset.kind === 'video') && (
