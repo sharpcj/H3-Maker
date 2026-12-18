@@ -128,13 +128,17 @@ export function AssetsPage() {
     }
   }, [imports, queryClient])
 
-  const handleUpload = async (file: File) => {
-    try {
-      await api.uploadAsset(file)
-      invalidate()
-    } catch (uploadError) {
-      alert(errorMessage(uploadError))
+  const handleUpload = async (files: FileList) => {
+    const failed: string[] = []
+    for (const file of Array.from(files)) {
+      try {
+        await api.uploadAsset(file)
+      } catch (uploadError) {
+        failed.push(`${file.name}：${errorMessage(uploadError)}`)
+      }
     }
+    invalidate()
+    if (failed.length) alert(`部分文件上传失败：\n${failed.join('\n')}`)
   }
 
   const handleImport = async () => {
@@ -170,10 +174,11 @@ export function AssetsPage() {
       <input
         ref={fileRef}
         type="file"
+        multiple
         className="hidden"
         onChange={(event) => {
-          const file = event.target.files?.[0]
-          if (file) handleUpload(file)
+          const files = event.target.files
+          if (files?.length) handleUpload(files)
           event.target.value = ''
         }}
       />

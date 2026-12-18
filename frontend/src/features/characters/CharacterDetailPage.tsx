@@ -68,13 +68,17 @@ export function CharacterDetailPage() {
   const groupImages = (groupId: string) =>
     character.images.filter((img) => img.group_id === groupId)
 
-  const handleUpload = async (file: File) => {
-    try {
-      await api.uploadCharacterImage(character.id, file, targetGroup || undefined)
-      invalidate()
-    } catch (uploadError) {
-      alert(errorMessage(uploadError))
+  const handleUpload = async (files: FileList) => {
+    const failed: string[] = []
+    for (const file of Array.from(files)) {
+      try {
+        await api.uploadCharacterImage(character.id, file, targetGroup || undefined)
+      } catch (uploadError) {
+        failed.push(`${file.name}：${errorMessage(uploadError)}`)
+      }
     }
+    invalidate()
+    if (failed.length) alert(`部分文件上传失败：\n${failed.join('\n')}`)
   }
 
   const handleGenerate = () => {
@@ -152,10 +156,11 @@ export function CharacterDetailPage() {
               ref={fileRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
               onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) handleUpload(file)
+                const files = event.target.files
+                if (files?.length) handleUpload(files)
                 event.target.value = ''
               }}
             />
