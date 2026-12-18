@@ -308,7 +308,6 @@ export function AssetsPage() {
               <SelectItem value={NONE_VALUE}>全部类型</SelectItem>
               <SelectItem value="audio">音频</SelectItem>
               <SelectItem value="video">视频</SelectItem>
-              <SelectItem value="image">图片</SelectItem>
             </SelectContent>
           </Select>
         </CardHeader>
