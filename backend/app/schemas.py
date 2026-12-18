@@ -191,6 +191,19 @@ class CharacterImageUpdate(BaseModel):
     group_id: str | None = None
 
 
+class CharacterGroupOrder(BaseModel):
+    """分组拖拽排序：按新顺序提交该角色的全部分组 ID。"""
+
+    group_ids: list[str] = Field(min_length=1)
+
+
+class CharacterImageOrder(BaseModel):
+    """组内图片拖拽排序：提交同一分组（null 为未分组）内的图片 ID 顺序。"""
+
+    group_id: str | None = None
+    image_ids: list[str] = Field(min_length=1)
+
+
 class ImportCreate(BaseModel):
     name: str = Field(min_length=1, max_length=180)
     url: str = Field(min_length=1, max_length=2000)

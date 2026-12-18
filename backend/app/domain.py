@@ -269,6 +269,7 @@ class CharacterImageGroup(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), index=True)
     name: Mapped[str] = mapped_column(String(100))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     character: Mapped[Character] = relationship(back_populates="image_groups")
@@ -287,6 +288,7 @@ class CharacterImage(Base):
     is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
     source: Mapped[str] = mapped_column(String(30), default="upload")  # upload | generated
     generation_job_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     character: Mapped[Character] = relationship(back_populates="images")

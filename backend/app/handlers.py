@@ -85,6 +85,8 @@ def image_generation_handler(ctx: JobContext) -> dict:
                     character_id=character_id, asset_id=asset.id,
                     source="generated", generation_job_id=ctx.job_id,
                     group_id=group_id,
+                    sort_order=max((img.sort_order for img in character.images
+                                    if img.group_id == group_id), default=-1) + 1,
                 )
                 session.add(image)
         session.flush()

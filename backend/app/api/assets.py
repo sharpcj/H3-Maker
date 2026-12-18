@@ -100,6 +100,11 @@ def remove_character(character_id: str, session: Session = SessionDep):
     delete_character(session, character_or_404(session, character_id))
 
 
+def _next_image_order(character, group_id: str | None) -> int:
+    """新参考图排到所在分区（同分组或全部未分组）末尾。"""
+    return max((img.sort_order for img in character.images if img.group_id == group_id), default=-1) + 1
+
+
 @router.post("/characters/{character_id}/images", status_code=201, tags=["characters"])
 async def upload_character_image(
     character_id: str,
@@ -113,7 +118,8 @@ async def upload_character_image(
     if group_id and session.get(CharacterImageGroup, group_id) is None:
         raise HTTPException(status_code=422, detail={"code": "group_not_found", "message": "分组不存在"})
     image = CharacterImage(
-        character_id=character.id, asset_id=asset.id, source="upload", group_id=group_id
+        character_id=character.id, asset_id=asset.id, source="upload", group_id=group_id,
+        sort_order=_next_image_order(character, group_id),
     )
     session.add(image)
     session.flush()
@@ -166,6 +172,36 @@ def remove_character_group(
         image.group_id = None
     session.delete(group)
     session.flush()
+
+
+@router.post("/characters/{character_id}/groups/reorder", tags=["characters"])
+def reorder_character_groups(
+    character_id: str, body: schemas.CharacterGroupOrder, session: Session = SessionDep
+):
+    """分组拖拽排序：提交该角色全部分组的新顺序。"""
+    character = character_or_404(session, character_id)
+    groups = {g.id: g for g in character.image_groups}
+    if len(body.group_ids) != len(groups) or set(body.group_ids) != set(groups):
+        raise HTTPException(status_code=422, detail={"code": "invalid_order", "message": "排序列表与现有分组不一致"})
+    for index, group_id in enumerate(body.group_ids):
+        groups[group_id].sort_order = index
+    session.flush()
+    return {"ok": True}
+
+
+@router.post("/characters/{character_id}/images/reorder", tags=["characters"])
+def reorder_character_images(
+    character_id: str, body: schemas.CharacterImageOrder, session: Session = SessionDep
+):
+    """组内图片拖拽排序：提交同一分区（分组或全部未分组）内的新顺序。"""
+    character = character_or_404(session, character_id)
+    section = {img.id: img for img in character.images if img.group_id == body.group_id}
+    if len(body.image_ids) != len(section) or set(body.image_ids) != set(section):
+        raise HTTPException(status_code=422, detail={"code": "invalid_order", "message": "排序列表与分区内图片不一致"})
+    for index, image_id in enumerate(body.image_ids):
+        section[image_id].sort_order = index
+    session.flush()
+    return {"ok": True}
 
 
 @router.patch("/characters/{character_id}/images/{image_id}", tags=["characters"])
@@ -346,14 +382,14 @@ def _character_out(c: Character) -> dict:
         "created_at": c.created_at, "updated_at": c.updated_at,
         "groups": [
             {"id": g.id, "name": g.name, "created_at": g.created_at}
-            for g in c.image_groups
+            for g in sorted(c.image_groups, key=lambda g: (g.sort_order, g.created_at))
         ],
         "images": [
             {
                 "id": img.id, "asset_id": img.asset_id, "is_primary": img.is_primary,
                 "source": img.source, "group_id": img.group_id, "created_at": img.created_at,
             }
-            for img in c.images
+            for img in sorted(c.images, key=lambda img: (img.sort_order, img.created_at))
         ],
     }
 

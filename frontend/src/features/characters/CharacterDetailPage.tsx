@@ -5,6 +5,7 @@ import {
   FolderIcon,
   FolderInputIcon,
   FolderPlusIcon,
+  GripVerticalIcon,
   ImagePlusIcon,
   PencilIcon,
   SparklesIcon,
@@ -55,6 +56,9 @@ export function CharacterDetailPage() {
     null | { mode: 'create' } | { mode: 'rename'; id: string; name: string }
   >(null)
   const [moveTarget, setMoveTarget] = useState<CharacterImage | null>(null)
+  const [preview, setPreview] = useState<CharacterImage | null>(null)
+  const [dragGroupId, setDragGroupId] = useState<string | null>(null)
+  const [dragOverGroupId, setDragOverGroupId] = useState<string | null>(null)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['character', characterId] })
@@ -213,6 +217,8 @@ export function CharacterDetailPage() {
                   await api.deleteCharacterImage(character.id, image.id)
                 })
               }
+              onReorderImages={(ids) => run(() => api.reorderCharacterImages(character.id, null, ids))}
+              onPreview={setPreview}
             />
           )}
 
@@ -229,13 +235,15 @@ export function CharacterDetailPage() {
                   await api.deleteCharacterImage(character.id, image.id)
                 })
               }
-              onRename={() => setGroupDialog({ mode: 'rename', id: group.id, name: group.name })}
-              onDeleteGroup={() => {
-                if (!confirm(`删除分组「${group.name}」？组内图片会移到未分组，不会被删除。`)) return
-                run(async () => {
-                  await api.deleteCharacterGroup(character.id, group.id)
-                })
-              }}
+              onReorderImages={(ids) => run(() => api.reorderCharacterImages(character.id, group.id, ids))}
+              onPreview={setPreview}
+              groupHandle
+              dragging={dragGroupId === group.id}
+              dragOver={dragOverGroupId === group.id && dragGroupId !== null && dragGroupId !== group.id}
+              onGroupDragStart={() => setDragGroupId(group.id)}
+              onGroupDragEnd={() => { setDragGroupId(null); setDragOverGroupId(null) }}
+              onGroupDragEnter={() => setDragOverGroupId(group.id)}
+              onGroupDrop={() => dropGroupOn(group.id)}
             />
           ))}
 
@@ -270,6 +278,21 @@ export function CharacterDetailPage() {
           onDone={invalidate}
         />
       )}
+
+      {preview && (
+        <Dialog open onOpenChange={(open) => !open && setPreview(null)}>
+          <DialogContent className="sm:max-w-3xl">
+            <DialogHeader>
+              <DialogTitle>{character.name} · 参考图</DialogTitle>
+            </DialogHeader>
+            <img
+              src={api.assetContentUrl(preview.asset_id)}
+              alt="参考图大图"
+              className="max-h-[72vh] w-full rounded-lg bg-slate-100 object-contain"
+            />
+          </DialogContent>
+        </Dialog>
+      )}
     </div>
   )
 
@@ -280,6 +303,19 @@ export function CharacterDetailPage() {
     } catch (actionError) {
       alert(errorMessage(actionError))
     }
+  }
+
+  function dropGroupOn(targetId: string) {
+    setDragOverGroupId(null)
+    const sourceId = dragGroupId
+    setDragGroupId(null)
+    if (!character || !sourceId || sourceId === targetId) return
+    const ids = character.groups.map((group) => group.id)
+    const from = ids.indexOf(sourceId)
+    const to = ids.indexOf(targetId)
+    if (from < 0 || to < 0) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    run(() => api.reorderCharacterGroups(character.id, ids))
   }
 }
 
@@ -292,8 +328,17 @@ function ImageSection({
   onPrimary,
   onMove,
   onDelete,
+  onReorderImages,
+  onPreview,
   onRename,
   onDeleteGroup,
+  groupHandle,
+  dragging,
+  dragOver,
+  onGroupDragStart,
+  onGroupDragEnd,
+  onGroupDragEnter,
+  onGroupDrop,
 }: {
   title: string
   count: number
@@ -301,12 +346,56 @@ function ImageSection({
   onPrimary: (image: CharacterImage) => void
   onMove: (image: CharacterImage) => void
   onDelete: (image: CharacterImage) => void
+  onReorderImages: (ids: string[]) => void
+  onPreview: (image: CharacterImage) => void
   onRename?: () => void
   onDeleteGroup?: () => void
+  groupHandle?: boolean
+  dragging?: boolean
+  dragOver?: boolean
+  onGroupDragStart?: () => void
+  onGroupDragEnd?: () => void
+  onGroupDragEnter?: () => void
+  onGroupDrop?: () => void
 }) {
+  const [dragImageId, setDragImageId] = useState<string | null>(null)
+  const [overImageId, setOverImageId] = useState<string | null>(null)
+
+  const dropImageOn = (targetId: string) => {
+    setOverImageId(null)
+    const sourceId = dragImageId
+    setDragImageId(null)
+    if (!sourceId || sourceId === targetId) return
+    const ids = images.map((image) => image.id)
+    const from = ids.indexOf(sourceId)
+    const to = ids.indexOf(targetId)
+    if (from < 0 || to < 0) return
+    ids.splice(to, 0, ...ids.splice(from, 1))
+    onReorderImages(ids)
+  }
+
   return (
-    <section className="flex flex-col gap-2.5">
+    <section
+      className={cn(
+        'flex flex-col gap-2.5 rounded-xl transition-colors',
+        dragOver && 'bg-indigo-50/60 ring-2 ring-indigo-300',
+        dragging && 'opacity-40',
+      )}
+      onDragOver={onGroupDragEnter ? (event) => { event.preventDefault(); onGroupDragEnter() } : undefined}
+      onDrop={onGroupDrop ? (event) => { event.preventDefault(); onGroupDrop() } : undefined}
+    >
       <div className="flex items-center gap-2">
+        {groupHandle && (
+          <span
+            draggable
+            title="拖拽排序"
+            onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; onGroupDragStart?.() }}
+            onDragEnd={onGroupDragEnd}
+            className="-ml-1 cursor-grab rounded p-0.5 text-slate-300 hover:bg-slate-100 hover:text-slate-500 active:cursor-grabbing"
+          >
+            <GripVerticalIcon className="size-4" />
+          </span>
+        )}
         <FolderIcon className="size-4 text-slate-400" />
         <h3 className="text-sm font-semibold text-slate-700">{title}</h3>
         <span className="text-xs text-muted-foreground">{count} 张</span>
@@ -338,9 +427,16 @@ function ImageSection({
             <ImageCard
               key={image.id}
               image={image}
+              dragging={dragImageId === image.id}
+              dragOver={overImageId === image.id && dragImageId !== null && dragImageId !== image.id}
+              onDragStart={() => setDragImageId(image.id)}
+              onDragEnd={() => { setDragImageId(null); setOverImageId(null) }}
+              onDragEnter={() => setOverImageId(image.id)}
+              onDrop={() => dropImageOn(image.id)}
               onPrimary={() => onPrimary(image)}
               onMove={() => onMove(image)}
               onDelete={() => onDelete(image)}
+              onPreview={() => onPreview(image)}
             />
           ))}
         </div>
@@ -351,21 +447,49 @@ function ImageSection({
 
 function ImageCard({
   image,
+  dragging,
+  dragOver,
+  onDragStart,
+  onDragEnd,
+  onDragEnter,
+  onDrop,
   onPrimary,
   onMove,
   onDelete,
+  onPreview,
 }: {
   image: CharacterImage
+  dragging: boolean
+  dragOver: boolean
+  onDragStart: () => void
+  onDragEnd: () => void
+  onDragEnter: () => void
+  onDrop: () => void
   onPrimary: () => void
   onMove: () => void
   onDelete: () => void
+  onPreview: () => void
 }) {
   return (
-    <div className="group relative overflow-hidden rounded-lg border bg-slate-50">
+    <div
+      draggable
+      onDragStart={(event) => { event.dataTransfer.effectAllowed = 'move'; onDragStart() }}
+      onDragEnd={onDragEnd}
+      onDragOver={(event) => event.preventDefault()}
+      onDragEnter={onDragEnter}
+      onDrop={(event) => { event.preventDefault(); onDrop() }}
+      onClick={onPreview}
+      className={cn(
+        'group relative cursor-zoom-in overflow-hidden rounded-lg border bg-slate-50 transition-opacity',
+        dragging && 'opacity-40',
+        dragOver && 'ring-2 ring-indigo-400',
+      )}
+    >
       <img
         src={api.assetContentUrl(image.asset_id)}
         alt="参考图"
         loading="lazy"
+        draggable={false}
         className="aspect-square w-full object-cover"
       />
       {image.is_primary && (
@@ -407,7 +531,7 @@ function OverlayButton({
   return (
     <button
       title={title}
-      onClick={onClick}
+      onClick={(event) => { event.stopPropagation(); onClick() }}
       className={cn(
         'flex size-7 items-center justify-center rounded-md bg-white/90 text-slate-600 shadow-sm transition-colors hover:bg-white',
         danger && 'hover:bg-red-50 hover:text-red-600',

@@ -155,6 +155,16 @@ export const api = {
     request<void>(`/characters/${characterId}`, { method: 'DELETE' }),
   deleteCharacterGroup: (characterId: string, groupId: string) =>
     request<void>(`/characters/${characterId}/groups/${groupId}`, { method: 'DELETE' }),
+  reorderCharacterGroups: (characterId: string, groupIds: string[]) =>
+    request<{ ok: boolean }>(`/characters/${characterId}/groups/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ group_ids: groupIds }),
+    }),
+  reorderCharacterImages: (characterId: string, groupId: string | null, imageIds: string[]) =>
+    request<{ ok: boolean }>(`/characters/${characterId}/images/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ group_id: groupId, image_ids: imageIds }),
+    }),
   updateCharacterImage: (characterId: string, imageId: string, groupId: string | null) =>
     request<{ id: string; group_id: string | null }>(
       `/characters/${characterId}/images/${imageId}`,

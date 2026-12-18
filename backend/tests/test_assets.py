@@ -87,6 +87,35 @@ def test_character_images_flow(client, scheduler):
     assert len(generated) == 1
 
 
+def test_character_group_and_image_reorder(client):
+    character = client.post("/api/v1/characters", json={"name": "排序测试"}).json()
+    cid = character["id"]
+    g1 = client.post(f"/api/v1/characters/{cid}/groups", json={"name": "分组一"}).json()["id"]
+    g2 = client.post(f"/api/v1/characters/{cid}/groups", json={"name": "分组二"}).json()["id"]
+
+    # 分组排序
+    assert client.post(f"/api/v1/characters/{cid}/groups/reorder",
+                       json={"group_ids": [g2, g1]}).status_code == 200
+    detail = client.get(f"/api/v1/characters/{cid}").json()
+    assert [g["id"] for g in detail["groups"]] == [g2, g1]
+
+    # 两张图上传到同一分组，新图应排在末尾
+    first = client.post(f"/api/v1/characters/{cid}/images", data={"group_id": g2},
+                        files={"file": ("a.png", make_png(2), "image/png")}).json()["id"]
+    second = client.post(f"/api/v1/characters/{cid}/images", data={"group_id": g2},
+                         files={"file": ("b.png", make_png(3), "image/png")}).json()["id"]
+    detail = client.get(f"/api/v1/characters/{cid}").json()
+    assert [img["id"] for img in detail["images"]] == [first, second]
+
+    # 组内图片排序：交换后持久生效；与分区不匹配的列表被拒绝
+    assert client.post(f"/api/v1/characters/{cid}/images/reorder",
+                       json={"group_id": g2, "image_ids": [second, first]}).status_code == 200
+    detail = client.get(f"/api/v1/characters/{cid}").json()
+    assert [img["id"] for img in detail["images"]] == [second, first]
+    assert client.post(f"/api/v1/characters/{cid}/images/reorder",
+                       json={"group_id": None, "image_ids": [first]}).status_code == 422
+
+
 def test_douyin_import_partial_and_retry(client, scheduler):
     client.post("/api/v1/providers", json={"capability": "media_import", "adapter_type": "mock_media_import",
                 "name": "模拟测试", "config": {}, "is_default": True})
