@@ -60,6 +60,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(res.status, code, message)
   }
+  // 204 No Content 等无响应体的成功响应（如各类 DELETE 接口）不做 JSON 解析
+  if (res.status === 204) return undefined as T
   return (await res.json()) as T
 }
 
