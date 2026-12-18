@@ -98,7 +98,7 @@ export function CharacterDetailPage() {
   return (
     <div className="flex flex-col gap-5">
       <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Link to="/characters" className="hover:text-indigo-600 hover:underline">角色资产</Link>
+        <Link to="/characters" className="hover:text-indigo-600 hover:underline">图片素材</Link>
         <span>/</span>
         <span className="font-medium text-foreground">{character.name}</span>
       </div>

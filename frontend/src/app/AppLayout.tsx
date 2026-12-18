@@ -3,9 +3,9 @@ import {
   ClapperboardIcon,
   FilmIcon,
   FolderKanbanIcon,
+  ImageIcon,
   ListChecksIcon,
   SettingsIcon,
-  UsersRoundIcon,
 } from 'lucide-react'
 
 import { useHealth } from '@/api/hooks'
@@ -16,7 +16,7 @@ const NAV_SECTIONS = [
     label: '工作区',
     items: [
       { to: '/', label: '项目', icon: FolderKanbanIcon, end: true },
-      { to: '/characters', label: '角色资产', icon: UsersRoundIcon },
+      { to: '/characters', label: '图片素材', icon: ImageIcon },
       { to: '/assets', label: '媒体素材', icon: FilmIcon },
     ],
   },

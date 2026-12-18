@@ -21,11 +21,11 @@ const STATUS_META: Record<string, { label: string; className: string; dot: strin
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting_external'])
 
-/** 卡片网格（角色资产 / 项目共用）：自适应列宽 + 统一间距 */
+/** 卡片网格（图片素材 / 项目共用）：自适应列宽 + 统一间距 */
 export const cardsGridClass =
   'grid gap-5 [grid-template-columns:repeat(auto-fill,minmax(12.5rem,1fr))]'
 
-/** 卡片外壳（角色资产 / 项目共用） */
+/** 卡片外壳（图片素材 / 项目共用） */
 export const cardLinkClass =
   'group flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm transition-all hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md'
 

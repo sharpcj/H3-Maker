@@ -322,7 +322,7 @@ function CreateTaskDialog({
             <Label>参考图（最多 9 张）</Label>
             {characterImages.length === 0 ? (
               <p className="text-xs text-muted-foreground">
-                还没有角色参考图，可先到「角色资产」上传或生成。
+                还没有角色参考图，可先到「图片素材」上传或生成。
               </p>
             ) : (
               <ul className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2">
