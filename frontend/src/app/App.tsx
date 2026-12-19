@@ -8,6 +8,7 @@ import { JobsPage } from '@/features/jobs/JobsPage'
 import { ProjectDetailPage } from '@/features/projects/ProjectDetailPage'
 import { ProjectsPage } from '@/features/projects/ProjectsPage'
 import { SettingsPage } from '@/features/settings/SettingsPage'
+import { TaskCreatePage } from '@/features/tasks/TaskCreatePage'
 import { TaskDetailPage } from '@/features/tasks/TaskDetailPage'
 
 const queryClient = new QueryClient({
@@ -28,6 +29,7 @@ export function App() {
           <Route element={<AppLayout />}>
             <Route index element={<ProjectsPage />} />
             <Route path="projects/:projectId" element={<ProjectDetailPage />} />
+            <Route path="projects/:projectId/tasks/new" element={<TaskCreatePage />} />
             <Route path="tasks/:taskId" element={<TaskDetailPage />} />
             <Route path="characters" element={<CharactersPage />} />
             <Route path="characters/:characterId" element={<CharacterDetailPage />} />

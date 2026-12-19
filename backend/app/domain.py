@@ -58,6 +58,59 @@ class TaskStatus(str, enum.Enum):
     completed = "completed"
 
 
+class PipelineKind(str, enum.Enum):
+    """按时长与参考音频自动划分的三条制作流水线。"""
+
+    # ≤ 25s：不拆分镜头，直接生成单支完整视频
+    direct_video = "direct_video"
+    # > 25s 且有参考音频：音频分析 → 按音频切点分镜 → 逐镜头生成 → 合成
+    audio_driven_mv = "audio_driven_mv"
+    # > 25s 且无参考音频：按创作目标分镜 → 逐镜头生成 → 合成
+    brief_driven_video = "brief_driven_video"
+
+
+SHORT_VIDEO_THRESHOLD_SECONDS = 25
+
+PIPELINE_STAGES: dict[str, list[str]] = {
+    PipelineKind.direct_video.value: [
+        TaskStatus.video_generation.value,
+        TaskStatus.subtitle_generation.value,
+        TaskStatus.publish.value,
+        TaskStatus.completed.value,
+    ],
+    PipelineKind.audio_driven_mv.value: [
+        TaskStatus.audio_analysis.value,
+        TaskStatus.shot_breakdown.value,
+        TaskStatus.video_generation.value,
+        TaskStatus.video_composition.value,
+        TaskStatus.subtitle_generation.value,
+        TaskStatus.publish.value,
+        TaskStatus.completed.value,
+    ],
+    PipelineKind.brief_driven_video.value: [
+        TaskStatus.shot_breakdown.value,
+        TaskStatus.video_generation.value,
+        TaskStatus.video_composition.value,
+        TaskStatus.subtitle_generation.value,
+        TaskStatus.publish.value,
+        TaskStatus.completed.value,
+    ],
+}
+
+
+def resolve_pipeline(
+    duration_seconds: int, reference_audio_asset_id: str | None
+) -> tuple[PipelineKind, list[str]]:
+    """根据任务总时长与是否有参考音频，确定所属流水线及有序阶段列表。"""
+    if duration_seconds <= SHORT_VIDEO_THRESHOLD_SECONDS:
+        kind = PipelineKind.direct_video
+    elif reference_audio_asset_id:
+        kind = PipelineKind.audio_driven_mv
+    else:
+        kind = PipelineKind.brief_driven_video
+    return kind, PIPELINE_STAGES[kind.value]
+
+
 class RunStatus(str, enum.Enum):
     queued = "queued"
     running = "running"
@@ -130,7 +183,9 @@ class Task(Base):
     reference_audio_asset_id: Mapped[str | None] = mapped_column(ForeignKey("assets.id"), nullable=True)
     # 参考视频（role=reference_video，≤3 段）
     reference_video_asset_ids: Mapped[list] = mapped_column(JSON, default=list)
-    # 提示词/创作要求（H3 要求 text 必填）
+    # 创作要求：简述视频生成目标；提示词为空时作为最终提示词使用
+    brief: Mapped[str] = mapped_column(Text, default="")
+    # 提示词（H3 text）：可手填或由大模型基于创作要求生成；为空时用创作要求
     prompt: Mapped[str] = mapped_column(Text, default="")
     # 模型：MiniMax-H3 | MiniMax-H3-Max 等
     model: Mapped[str] = mapped_column(String(50), default="MiniMax-H3")

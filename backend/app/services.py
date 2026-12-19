@@ -117,45 +117,33 @@ def update_project(
     return session.get(Project, project.id)
 
 
-def delete_project(session: Session, storage_root: Path, project: Project) -> None:
-    """删除项目：级联清理任务及其全部流水线数据与生成产物文件。
+def _cleanup_tasks(session: Session, storage_root: Path, task_ids: list[str]) -> None:
+    """按外键依赖顺序级联清理指定任务的全部流水线数据与生成产物文件。
 
-    按外键依赖从子表到父表删除；任务引用的媒体库素材（参考音频/视频、
-    镜头驱动音频）属于用户资产，保留不删，仅清理任务生成的视频产物。
+    任务引用的媒体库素材（参考音频/视频、镜头驱动音频）属于用户资产，保留不删，
+    仅清理任务生成的视频产物。
     """
-    task_ids = [task.id for task in project.tasks]
-    storyboard_ids = (
-        list(session.execute(
-            select(StoryboardRevision.id).where(StoryboardRevision.task_id.in_(task_ids))
-        ).scalars().all())
-        if task_ids else []
-    )
+    if not task_ids:
+        return
+    storyboard_ids = list(session.execute(
+        select(StoryboardRevision.id).where(StoryboardRevision.task_id.in_(task_ids))
+    ).scalars().all())
     shot_ids = (
         list(session.execute(
             select(Shot.id).where(Shot.storyboard_revision_id.in_(storyboard_ids))
         ).scalars().all())
         if storyboard_ids else []
     )
-    run_ids = (
-        list(session.execute(
-            select(WorkflowRun.id).where(WorkflowRun.task_id.in_(task_ids))
-        ).scalars().all())
-        if task_ids else []
-    )
-    job_ids = (
-        list(session.execute(
-            select(Job.id).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids)))
-        ).scalars().all())
-        if task_ids or run_ids else []
-    )
-    render_ids = (
-        list(session.execute(
-            select(Render.id).where(Render.task_id.in_(task_ids))
-        ).scalars().all())
-        if task_ids else []
-    )
+    run_ids = list(session.execute(
+        select(WorkflowRun.id).where(WorkflowRun.task_id.in_(task_ids))
+    ).scalars().all())
+    job_ids = list(session.execute(
+        select(Job.id).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids)))
+    ).scalars().all())
+    render_ids = list(session.execute(
+        select(Render.id).where(Render.task_id.in_(task_ids))
+    ).scalars().all())
 
-    # 生成产物视频（镜头候选 + 成片）随项目删除，媒体库素材不动
     generated_asset_ids: set[str] = set()
     if shot_ids:
         generated_asset_ids.update(
@@ -163,22 +151,19 @@ def delete_project(session: Session, storage_root: Path, project: Project) -> No
                 select(ShotOutput.video_asset_id).where(ShotOutput.shot_id.in_(shot_ids))
             ).scalars().all() if asset_id
         )
-    if task_ids:
-        generated_asset_ids.update(
-            asset_id for asset_id in session.execute(
-                select(Render.video_asset_id).where(Render.task_id.in_(task_ids))
-            ).scalars().all() if asset_id
-        )
+    generated_asset_ids.update(
+        asset_id for asset_id in session.execute(
+            select(Render.video_asset_id).where(Render.task_id.in_(task_ids))
+        ).scalars().all() if asset_id
+    )
 
-    # 外键依赖顺序：子表 → 父表
     if job_ids:
         session.execute(delete(JobAttempt).where(JobAttempt.job_id.in_(job_ids)))
     if run_ids:
         session.execute(delete(StepRun).where(StepRun.run_id.in_(run_ids)))
     if render_ids:
         session.execute(delete(PublishRun).where(PublishRun.render_id.in_(render_ids)))
-    if task_ids or run_ids:
-        session.execute(delete(Job).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids))))
+    session.execute(delete(Job).where(or_(Job.task_id.in_(task_ids), Job.run_id.in_(run_ids))))
     if run_ids:
         session.execute(delete(WorkflowRun).where(WorkflowRun.id.in_(run_ids)))
     if shot_ids:
@@ -186,12 +171,11 @@ def delete_project(session: Session, storage_root: Path, project: Project) -> No
         session.execute(delete(ShotOutput).where(ShotOutput.shot_id.in_(shot_ids)))
     if storyboard_ids:
         session.execute(delete(Shot).where(Shot.storyboard_revision_id.in_(storyboard_ids)))
-    if task_ids:
-        session.execute(delete(Render).where(Render.task_id.in_(task_ids)))
-        session.execute(delete(CompositionRevision).where(CompositionRevision.task_id.in_(task_ids)))
-        session.execute(delete(StoryboardRevision).where(StoryboardRevision.task_id.in_(task_ids)))
-        session.execute(delete(LyricsRevision).where(LyricsRevision.task_id.in_(task_ids)))
-        session.execute(delete(AnalysisRevision).where(AnalysisRevision.task_id.in_(task_ids)))
+    session.execute(delete(Render).where(Render.task_id.in_(task_ids)))
+    session.execute(delete(CompositionRevision).where(CompositionRevision.task_id.in_(task_ids)))
+    session.execute(delete(StoryboardRevision).where(StoryboardRevision.task_id.in_(task_ids)))
+    session.execute(delete(LyricsRevision).where(LyricsRevision.task_id.in_(task_ids)))
+    session.execute(delete(AnalysisRevision).where(AnalysisRevision.task_id.in_(task_ids)))
 
     for asset_id in generated_asset_ids:
         asset = session.get(Asset, asset_id)
@@ -202,20 +186,34 @@ def delete_project(session: Session, storage_root: Path, project: Project) -> No
             path.unlink()
         session.delete(asset)
 
+
+def delete_project(session: Session, storage_root: Path, project: Project) -> None:
+    """删除项目：级联清理任务及其全部流水线数据与生成产物文件。"""
+    _cleanup_tasks(session, storage_root, [task.id for task in project.tasks])
     session.delete(project)  # 任务经 ORM 关系级联删除
+
+
+def delete_task(session: Session, storage_root: Path, task: Task) -> None:
+    """删除单个任务：级联清理其全部流水线数据与生成产物文件。"""
+    _cleanup_tasks(session, storage_root, [task.id])
+    session.delete(task)
 
 
 # ---------- 任务 ----------
 
 
 def create_task(session: Session, project: Project, body) -> Task:
+    from .domain import resolve_pipeline
+
+    _, stages = resolve_pipeline(body.duration_seconds, body.reference_audio_asset_id)
     task = Task(
         project_id=project.id,
         name=body.name.strip(),
-        status=TaskStatus.audio_analysis.value,
+        status=stages[0],
         reference_image_ids=body.reference_image_ids or [],
         reference_audio_asset_id=body.reference_audio_asset_id,
         reference_video_asset_ids=body.reference_video_asset_ids or [],
+        brief=(body.brief or "").strip(),
         prompt=body.prompt or "",
         model=body.model,
         resolution=body.resolution,
@@ -238,6 +236,20 @@ def get_task_or_404(session: Session, task_id: str) -> Task:
 
 def task_stage_detail(session: Session, task_id: str) -> tuple[str, dict]:
     """从持久化产物派生任务当前流水线阶段与明细（第一个未完成阶段）。"""
+    direct_job = session.scalar(
+        select(Job)
+        .where(
+            Job.task_id == task_id,
+            Job.kind == "direct_video_generation",
+            Job.status == JobStatus.succeeded.value,
+        )
+        .order_by(Job.finished_at.desc())
+        .limit(1)
+    )
+    if direct_job is not None:
+        asset_id = (direct_job.payload or {}).get("result", {}).get("asset_id")
+        return TaskStatus.publish.value, {"output_video_asset_id": asset_id}
+
     analysis = session.scalar(
         select(AnalysisRevision)
         .where(AnalysisRevision.task_id == task_id)

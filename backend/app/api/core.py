@@ -11,6 +11,8 @@ from ..config import Settings
 from ..db import Database
 from ..domain import (
     Asset,
+    Character,
+    CharacterImage,
     Job,
     JobStatus,
     Project,
@@ -18,6 +20,7 @@ from ..domain import (
     WorkflowRun,
 )
 from ..jobs_registry import registered_kinds
+from ..providers import Capability, ProviderError, build_provider, get_provider
 
 router = APIRouter()
 
@@ -212,14 +215,22 @@ TASK_STAGES = [s.value for s in services.TaskStatus]
 
 
 def _task_out(task, project_name: str | None = None, detail: dict | None = None) -> dict:
+    from ..domain import resolve_pipeline
+
+    pipeline_kind, pipeline_stages = resolve_pipeline(
+        task.duration_seconds, task.reference_audio_asset_id
+    )
     out = {
         "id": task.id,
         "project_id": task.project_id,
         "name": task.name,
         "status": task.status,
+        "pipeline_kind": pipeline_kind.value,
+        "pipeline_stages": pipeline_stages,
         "reference_image_ids": task.reference_image_ids,
         "reference_audio_asset_id": task.reference_audio_asset_id,
         "reference_video_asset_ids": task.reference_video_asset_ids,
+        "brief": task.brief,
         "prompt": task.prompt,
         "model": task.model,
         "resolution": task.resolution,
@@ -238,11 +249,355 @@ def _task_out(task, project_name: str | None = None, detail: dict | None = None)
 
 
 @router.post("/projects/{project_id}/tasks", status_code=201, tags=["tasks"])
-def create_task(project_id: str, body: schemas.TaskCreate, session: Session = SessionDep):
+def create_task(
+    project_id: str, body: schemas.TaskCreate, request: Request, session: Session = SessionDep
+):
     """项目下新建视频制作任务。"""
     project = services.get_project_or_404(session, project_id)
     task = services.create_task(session, project, body)
+    if body.subtitle_style is not None:
+        import json as _json
+
+        style_path = request.app.state.settings.data_dir / "task_subtitle_styles.json"
+        store: dict = {}
+        if style_path.is_file():
+            try:
+                store = _json.loads(style_path.read_text(encoding="utf-8"))
+            except Exception:
+                store = {}
+        store[task.id] = body.subtitle_style
+        style_path.parent.mkdir(parents=True, exist_ok=True)
+        style_path.write_text(_json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
     return _task_out(task, project.name)
+
+
+@router.post("/tasks/{task_id}/direct-generate", status_code=202, tags=["tasks"])
+def enqueue_direct_video_generation(task_id: str, session: Session = SessionDep):
+    """将短视频直出任务提交到持久化后台队列，由 Worker 自动切换 Tela 模式并生成。"""
+    from ..domain import Job, JobStatus
+
+    task = services.get_task_or_404(session, task_id)
+    job = Job(
+        kind="direct_video_generation",
+        status=JobStatus.queued.value,
+        payload={"task_id": task.id, "mode": task.model},
+        task_id=task.id,
+    )
+    session.add(job)
+    session.flush()
+    return {"job_id": job.id, "task_id": task.id, "status": job.status}
+
+
+@router.delete("/tasks/{task_id}", status_code=204, tags=["tasks"])
+def delete_task(task_id: str, request: Request, session: Session = SessionDep):
+    """删除单个任务及其关联的流水线数据与生成产物。"""
+    task = services.get_task_or_404(session, task_id)
+    storage_root = request.app.state.settings.data_dir
+    services.delete_task(session, storage_root, task)
+
+
+# ---------- 任务队列全局控制（持久化） ----------
+
+
+def _queue_state_path(request: Request):
+    return request.app.state.settings.data_dir / "queue_state.json"
+
+
+def _load_queue_running(request: Request) -> bool:
+    import json as _json
+
+    path = _queue_state_path(request)
+    if path.is_file():
+        try:
+            return bool(_json.loads(path.read_text(encoding="utf-8")).get("running", False))
+        except Exception:
+            pass
+    return False
+
+
+def _save_queue_running(request: Request, running: bool) -> None:
+    import json as _json
+
+    path = _queue_state_path(request)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_json.dumps({"running": running}, indent=2), encoding="utf-8")
+
+
+def _compute_queue_status(session: Session, request: Request) -> dict:
+    from ..domain import Job, JobStatus, TaskStatus
+
+    tasks = session.execute(select(Task).order_by(Task.created_at.asc())).scalars().all()
+    active_jobs = session.execute(
+        select(Job).where(
+            Job.status.in_([
+                JobStatus.queued.value,
+                JobStatus.running.value,
+                JobStatus.waiting_external.value,
+            ])
+        )
+    ).scalars().all()
+    failed_jobs = session.execute(
+        select(Job).where(Job.status == JobStatus.failed.value)
+    ).scalars().all()
+
+    active_task_ids = {j.task_id for j in active_jobs if j.task_id}
+    failed_task_ids = {j.task_id for j in failed_jobs if j.task_id}
+
+    task_states: dict[str, str] = {}
+    counts = {"pending": 0, "running": 0, "completed": 0, "failed": 0}
+    for task in tasks:
+        if task.status in (TaskStatus.completed.value, TaskStatus.publish.value):
+            st = "completed"
+        elif task.id in active_task_ids:
+            st = "running"
+        elif task.id in failed_task_ids:
+            st = "failed"
+        else:
+            st = "pending"
+        task_states[task.id] = st
+        counts[st] += 1
+
+    flag_running = _load_queue_running(request)
+    if counts["running"] > 0:
+        queue_status = "running"
+    elif len(tasks) > 0 and counts["completed"] == len(tasks):
+        queue_status = "completed"
+        if flag_running:
+            _save_queue_running(request, False)
+    elif len(tasks) == 0:
+        queue_status = "completed"
+    else:
+        queue_status = "idle"
+        if flag_running:
+            _save_queue_running(request, False)
+
+    return {
+        "status": queue_status,
+        "running": queue_status == "running",
+        "counts": counts,
+        "task_states": task_states,
+    }
+
+
+@router.get("/queue/status", tags=["tasks"])
+def get_queue_status(request: Request, session: Session = SessionDep):
+    """获取任务队列整体状态与每个任务的队列状态。"""
+    return _compute_queue_status(session, request)
+
+
+@router.post("/queue/start", tags=["tasks"])
+def start_queue(request: Request, session: Session = SessionDep):
+    """启动任务队列：按每条任务当前所处阶段，通过统一流水线协议断点续跑并全自动推进。"""
+    from ..domain import Job, JobStatus, TaskStatus
+    from ..pipeline import enqueue_current_stage_job
+
+    _save_queue_running(request, True)
+    tasks = session.execute(select(Task).order_by(Task.created_at.asc())).scalars().all()
+    active_jobs = session.execute(
+        select(Job).where(
+            Job.status.in_([
+                JobStatus.queued.value,
+                JobStatus.running.value,
+                JobStatus.waiting_external.value,
+            ])
+        )
+    ).scalars().all()
+    active_task_ids = {j.task_id for j in active_jobs if j.task_id}
+
+    enqueued = 0
+    for task in tasks:
+        if (
+            task.status in (TaskStatus.completed.value, TaskStatus.publish.value)
+            or task.id in active_task_ids
+        ):
+            continue
+        job = enqueue_current_stage_job(session, task)
+        if job is not None:
+            enqueued += 1
+
+    session.flush()
+    res = _compute_queue_status(session, request)
+    res["enqueued"] = enqueued
+    return res
+
+
+@router.post("/queue/stop", tags=["tasks"])
+def stop_queue(request: Request, session: Session = SessionDep):
+    """停止任务队列：取消排队中的作业，并向执行中的作业发送取消标记。"""
+    from ..domain import Job, JobStatus
+
+    _save_queue_running(request, False)
+    active_jobs = session.execute(
+        select(Job).where(
+            Job.status.in_([
+                JobStatus.queued.value,
+                JobStatus.running.value,
+                JobStatus.waiting_external.value,
+            ])
+        )
+    ).scalars().all()
+    for job in active_jobs:
+        if job.status == JobStatus.queued.value:
+            job.status = JobStatus.cancelled.value
+        else:
+            job.cancel_requested = True
+    session.flush()
+    return _compute_queue_status(session, request)
+
+
+def _call_configured_llm_for_prompt(
+    request: Request, brief: str, mode: str, references: list[dict]
+) -> str | None:
+    """若设置页已配置大模型地址（data/llm_config.json），则调用其 OpenAI 兼容接口生成提示词。"""
+    import json as _json
+    import urllib.request as _urllib_request
+
+    from .settings import _read_llm_config
+
+    cfg = _read_llm_config(request)
+    base_url = cfg.get("base_url", "").rstrip("/")
+    if not base_url:
+        return None
+
+    api_key = cfg.get("api_key", "")
+    model = cfg.get("model", "")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    # 未填默认模型时，自动从 /models 拉取第一个可用模型 ID
+    if not model:
+        try:
+            req_models = _urllib_request.Request(f"{base_url}/models", headers=headers, method="GET")
+            with _urllib_request.urlopen(req_models, timeout=5) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+                items = data.get("data") or []
+                if items and isinstance(items[0], dict) and items[0].get("id"):
+                    model = str(items[0]["id"])
+        except Exception:
+            pass
+    if not model:
+        model = "default"
+
+    ref_lines = []
+    for ref in references:
+        rtype = ref.get("type")
+        rname = ref.get("name", "")
+        if rtype == "image":
+            ref_lines.append(f"- 参考图：{rname}")
+        elif rtype == "audio":
+            ref_lines.append(f"- 参考音频：{rname}")
+        elif rtype == "video":
+            ref_lines.append(f"- 参考视频：{rname}")
+    ref_text = "\n".join(ref_lines) if ref_lines else "无"
+
+    payload = {
+        "model": model,
+        "temperature": 0.7,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "你是专业的 AI 视频提示词导演。请根据用户的创作要求、工作模式和参考素材，"
+                    "直接输出一段可直接用于视频生成模型的高质量中文提示词（包含主体、动作、运镜、光线、氛围），"
+                    "不要输出多余解释或 Markdown 标题。"
+                ),
+            },
+            {
+                "role": "user",
+                "content": f"工作模式：{mode}\n参考素材：\n{ref_text}\n创作要求：{brief}",
+            },
+        ],
+    }
+    req = _urllib_request.Request(
+        f"{base_url}/chat/completions",
+        data=_json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with _urllib_request.urlopen(req, timeout=60) as resp:
+            data = _json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            if choices:
+                content = choices[0].get("message", {}).get("content", "")
+                return str(content).strip()
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail={"code": "llm_error", "message": f"调用大模型失败 ({base_url}): {exc}"},
+        ) from exc
+    return ""
+
+
+@router.post("/tasks/prompt-generate", tags=["tasks"])
+def generate_task_prompt(
+    body: schemas.PromptGenerate, request: Request, session: Session = SessionDep
+):
+    """由大模型基于创作要求 + 所选模型 + 参考素材生成视频提示词。"""
+    brief = body.brief.strip()
+    if not brief:
+        raise HTTPException(
+            status_code=422, detail={"code": "invalid_brief", "message": "请先填写创作要求"}
+        )
+
+    # 汇总参考素材描述（不传文件本体，只传名称/时长等元信息）
+    references: list[dict] = []
+    for image_id in body.reference_image_ids[:9]:
+        image = session.get(CharacterImage, image_id)
+        if image is None:
+            continue
+        character = session.get(Character, image.character_id)
+        references.append({
+            "type": "image",
+            "name": character.name if character else "角色参考图",
+            "primary": image.is_primary,
+        })
+    audio = session.get(Asset, body.reference_audio_asset_id) if body.reference_audio_asset_id else None
+    if audio is not None:
+        references.append({
+            "type": "audio",
+            "name": audio.original_name,
+            "duration_ms": (audio.media_info or {}).get("duration_ms"),
+        })
+    for video_id in body.reference_video_asset_ids[:3]:
+        video = session.get(Asset, video_id)
+        if video is not None:
+            references.append({
+                "type": "video",
+                "name": video.original_name,
+                "duration_ms": (video.media_info or {}).get("duration_ms"),
+            })
+
+    # 优先使用设置页配置的真实大模型（如本地 Strata Qwen4）
+    real_prompt = _call_configured_llm_for_prompt(request, brief, body.model, references)
+    if real_prompt is not None:
+        if not real_prompt:
+            raise HTTPException(
+                status_code=502, detail={"code": "llm_error", "message": "大模型未返回提示词"}
+            )
+        return {"prompt": real_prompt}
+
+    try:
+        llm_config = get_provider(session, Capability.llm, body.provider_config_id)
+        llm = build_provider(llm_config)
+        result = llm.complete({
+            "task": "prompt_generate",
+            "brief": brief,
+            "model": body.model,
+            "references": references,
+        })
+    except ProviderError as exc:
+        raise HTTPException(
+            status_code=502, detail={"code": "llm_error", "message": str(exc)}
+        ) from exc
+
+    prompt = str(result.get("prompt") or "").strip()
+    if not prompt:
+        raise HTTPException(
+            status_code=502, detail={"code": "llm_error", "message": "大模型未返回提示词"}
+        )
+    return {"prompt": prompt}
 
 
 @router.get("/projects/{project_id}/tasks", tags=["tasks"])
@@ -330,5 +685,6 @@ def _job_out(j: Job) -> schemas.JobOut:
     return schemas.JobOut(
         id=j.id, kind=j.kind, task_id=j.task_id, run_id=j.run_id,
         status=j.status, attempt=j.attempt, cancel_requested=j.cancel_requested,
-        error=j.error, created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at,
+        error=j.error, output=(j.payload or {}).get("result"),
+        created_at=j.created_at, started_at=j.started_at, finished_at=j.finished_at,
     )

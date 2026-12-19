@@ -254,9 +254,55 @@ def song_analysis_handler(ctx: JobContext) -> dict:
 # ---------- M2：歌词识别 / 对齐 ----------
 
 
+def _transcribe_with_local_whisperx(audio_file: Path, workdir: Path) -> dict | None:
+    """若本机存在 ~/whisperx.sh（且非 pytest 环境），调用 WhisperX 真实识别歌词与时间戳。"""
+    import os
+    import subprocess
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    script = Path(os.environ.get("H3MAKER_WHISPERX_SH", str(Path.home() / "whisperx.sh")))
+    if not script.is_file():
+        return None
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "bash",
+        str(script),
+        str(audio_file),
+        "--language", "zh",
+        "--output_format", "json",
+        "--output_dir", str(workdir),
+        "--device", "cpu",
+        "--compute_type", "int8",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip()[-800:]
+        raise ProviderError(f"WhisperX 识别失败 (code={proc.returncode}): {err}")
+
+    json_file = workdir / f"{audio_file.stem}.json"
+    if not json_file.is_file():
+        candidates = sorted(workdir.glob("*.json"))
+        if not candidates:
+            raise ProviderError("WhisperX 未产出 JSON 字幕文件")
+        json_file = candidates[0]
+
+    data = json.loads(json_file.read_text(encoding="utf-8"))
+    lines = []
+    for seg in data.get("segments") or []:
+        text = str(seg.get("text") or "").strip()
+        if not text:
+            continue
+        start_ms = int(round(float(seg.get("start", 0.0)) * 1000))
+        end_ms = int(round(float(seg.get("end", 0.0)) * 1000))
+        lines.append({"start_ms": start_ms, "end_ms": max(start_ms, end_ms), "text": text})
+    return {"lines": lines, "precision": "line"}
+
+
 @register_handler("lyrics_transcribe", idempotent_local=True)
 def lyrics_transcribe_handler(ctx: JobContext) -> dict:
-    """识别或对齐歌词：payload 带 text 时走人工文本对齐（manual），否则走识别（recognized）。"""
+    """识别或对齐歌词：payload 带 text 时走人工文本对齐（manual），否则优先调用本机 WhisperX 识别。"""
     payload = dict(ctx.payload)
     with ctx.session_factory() as session:
         task = session.get(Task, ctx.task_id) if ctx.task_id else None
@@ -274,10 +320,16 @@ def lyrics_transcribe_handler(ctx: JobContext) -> dict:
             result = build_provider(config_row).align(path, manual_text, {"word_level": payload.get("word_level", False)})
             kind, source = "manual", "manual_import"
         else:
-            capability = Capability.transcription
-            config_row = get_provider(session, capability, payload.get("provider_config_id"))
-            result = build_provider(config_row).transcribe(path, {})
-            kind, source = "recognized", config_row.adapter_type
+            whisperx_dir = ctx.storage_root / "jobs" / ctx.job_id / "whisperx"
+            wx_result = _transcribe_with_local_whisperx(path, whisperx_dir)
+            if wx_result is not None:
+                result = wx_result
+                kind, source = "recognized", "whisperx"
+            else:
+                capability = Capability.transcription
+                config_row = get_provider(session, capability, payload.get("provider_config_id"))
+                result = build_provider(config_row).transcribe(path, {})
+                kind, source = "recognized", config_row.adapter_type
 
         revision = LyricsRevision(
             task_id=task.id,
@@ -303,7 +355,8 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
         if task is None:
             raise ProviderError("任务不存在")
 
-        description = task.prompt
+        # 最终提示词优先 prompt，为空时用创作要求 brief
+        description = task.prompt or task.brief
         character_name = None
         if task.reference_image_ids:
             image = session.get(CharacterImage, task.reference_image_ids[0])
@@ -325,8 +378,10 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
             audio_asset = session.get(Asset, task.reference_audio_asset_id)
             if audio_asset and audio_asset.media_info:
                 duration_ms = int(audio_asset.media_info.get("duration_ms") or 0)
+        if duration_ms <= 0 and task.duration_seconds:
+            duration_ms = int(task.duration_seconds) * 1000
         if duration_ms <= 0:
-            raise ProviderError("无法确定歌曲时长：请先完成歌曲分析或检查参考音频")
+            raise ProviderError("无法确定视频总时长：请检查任务时长或参考音频")
 
         llm_config = get_provider(session, Capability.llm, payload.get("provider_config_id"))
         llm = build_provider(llm_config)
@@ -355,8 +410,15 @@ def storyboard_generation_handler(ctx: JobContext) -> dict:
         video_provider = build_provider(video_config)
         from .audio_workflow import plan_draft
         candidates = (analysis.result or {}).get("volume", {}).get("quiet_candidates", []) if analysis else []
-        max_seconds = min(task.duration_seconds, int(video_provider.capabilities().get("duration_range_ms", [1000, 15000])[1]) // 1000)
-        planned = plan_draft(draft.get("shots", []), duration_ms, max_seconds, candidates)
+        min_seconds = 12 if duration_ms > 25_000 else 0
+        max_seconds = 20
+        planned = plan_draft(
+            draft.get("shots", []),
+            duration_ms,
+            max_seconds,
+            candidates,
+            min_seconds=min_seconds,
+        )
         storyboard.based_on = {**storyboard.based_on, "timeline_fps": 24, "source_audio_asset_id": task.reference_audio_asset_id}
         prompts_created = 0
         for shot_data in planned:
@@ -453,3 +515,207 @@ def audio_prepare_handler(ctx: JobContext) -> dict:
     manifest = ctx.storage_root / 'jobs' / ctx.job_id / 'audio' / '分镜记录.json'
     write_json(manifest, {'task_id': ctx.task_id, 'timeline_fps': 24, 'clips': clips})
     return {'clips': clips, 'manifest_path': str(manifest.relative_to(ctx.storage_root))}
+
+
+def _format_srt_ts(ms: int) -> str:
+    ms = max(0, int(ms))
+    hours, rem = divmod(ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d},{millis:03d}"
+
+
+def _hex_to_ass_color(hex_color: str, default: str = "&H00FFFFFF") -> str:
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) != 6:
+        return default
+    try:
+        r, g, b = s[0:2], s[2:4], s[4:6]
+        int(s, 16)
+        return f"&H00{b.upper()}{g.upper()}{r.upper()}"
+    except ValueError:
+        return default
+
+
+def _load_task_subtitle_style(storage_root: Path, task_id: str) -> dict:
+    path = storage_root / "task_subtitle_styles.json"
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get(task_id), dict):
+                return data[task_id]
+        except Exception:
+            pass
+    return {"enabled": True}
+
+
+def _build_ass_force_style(style_cfg: dict) -> str:
+    font_name = str(style_cfg.get("font_name") or "").strip()
+    font_size = int(style_cfg.get("font_size") or 22)
+    primary = _hex_to_ass_color(str(style_cfg.get("primary_color") or "#FFFFFF"), "&H00FFFFFF")
+    outline_enabled = bool(style_cfg.get("outline_enabled", True))
+    outline_color = _hex_to_ass_color(str(style_cfg.get("outline_color") or "#000000"), "&H00000000")
+    bold = 1 if style_cfg.get("bold") else 0
+    italic = 1 if style_cfg.get("italic") else 0
+
+    # 根据左右/上下滑块百分比 (0~100) 映射到 ASS 对齐方式与边距
+    pos_x = float(style_cfg.get("pos_x", 50))
+    pos_y = float(style_cfg.get("pos_y", 88))
+    if pos_x < 33:
+        h_align = 1  # 左
+    elif pos_x > 67:
+        h_align = 3  # 右
+    else:
+        h_align = 2  # 中
+
+    if pos_y < 33:
+        v_offset = 6  # 顶部 (7,8,9)
+        margin_v = max(8, int(pos_y * 2.4))
+    elif pos_y > 67:
+        v_offset = 0  # 底部 (1,2,3)
+        margin_v = max(8, int((100 - pos_y) * 2.4))
+    else:
+        v_offset = 3  # 居中 (4,5,6)
+        margin_v = 0
+
+    alignment = v_offset + h_align
+    parts = [
+        f"FontSize={font_size}",
+        f"PrimaryColour={primary}",
+        f"OutlineColour={outline_color}",
+        "BorderStyle=1",
+        f"Outline={2 if outline_enabled else 0}",
+        f"Shadow={1 if outline_enabled else 0}",
+        f"Bold={bold}",
+        f"Italic={italic}",
+        f"Alignment={alignment}",
+        f"MarginV={margin_v}",
+    ]
+    if font_name:
+        parts.insert(0, f"FontName={font_name}")
+    return ",".join(parts)
+
+
+def _burn_lyrics_subtitles(
+    raw_mp4: Path, lines: list[dict], workdir: Path, style_cfg: dict | None = None
+) -> Path:
+    """将 LyricsRevision.lines 导出为 SRT 并用 ffmpeg 烧录为硬字幕；未开启或失败时回退原视频。"""
+    import subprocess
+
+    cfg = style_cfg or {"enabled": True}
+    if cfg.get("enabled") is False:
+        return raw_mp4
+
+    valid = [ln for ln in (lines or []) if str(ln.get("text") or "").strip()]
+    if not valid:
+        return raw_mp4
+
+    srt_lines: list[str] = []
+    for idx, ln in enumerate(valid, start=1):
+        start_ms = int(ln.get("start_ms", 0))
+        end_ms = max(start_ms + 200, int(ln.get("end_ms", start_ms + 2000)))
+        text = str(ln.get("text", "")).strip()
+        srt_lines.append(f"{idx}\n{_format_srt_ts(start_ms)} --> {_format_srt_ts(end_ms)}\n{text}\n")
+
+    srt_file = workdir / "subtitles.srt"
+    srt_file.write_text("\n".join(srt_lines), encoding="utf-8")
+
+    subtitled_mp4 = workdir / f"{raw_mp4.stem}-sub.mp4"
+    style = _build_ass_force_style(cfg)
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-i", raw_mp4.name,
+        "-vf", f"subtitles={srt_file.name}:force_style='{style}'",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
+        "-c:a", "copy",
+        subtitled_mp4.name,
+    ]
+    proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=300)
+    if proc.returncode == 0 and subtitled_mp4.is_file() and subtitled_mp4.stat().st_size > 0:
+        return subtitled_mp4
+    return raw_mp4
+
+
+@register_handler("direct_video_generation", idempotent_local=True)
+def direct_video_generation_handler(ctx: JobContext) -> dict:
+    """短视频直出（≤25s）处理器：按任务工作模式自动切换 Tela 引擎并生成完整视频。"""
+    from .domain import TaskStatus
+    from .providers.tela import TelaClient, TelaClientError, load_engine_base_url
+    from .services_assets import register_asset_file
+
+    with ctx.session_factory() as session:
+        task_id = ctx.payload.get("task_id") or ctx.task_id
+        task = session.get(Task, task_id)
+        if task is None:
+            raise ProviderError("任务不存在")
+        mode = task.model or "ref2va_fast"
+        prompt_text = (task.prompt or "").strip() or (task.brief or "").strip()
+        resolution = task.resolution or "1280x704"
+        duration_seconds = int(task.duration_seconds or 6)
+        task_name = task.name
+
+    base_url = load_engine_base_url(ctx.storage_root)
+    client = TelaClient(base_url)
+
+    tela_payload: dict = {
+        "model": mode,
+        "prompt": prompt_text,
+        "size": resolution,
+        "seconds": str(duration_seconds),
+    }
+
+    workdir = ctx.storage_root / "jobs" / ctx.job_id
+    workdir.mkdir(parents=True, exist_ok=True)
+    out_file = workdir / f"video-{ctx.job_id}.mp4"
+
+    try:
+        result = client.generate_and_download(
+            mode=mode,
+            payload=tela_payload,
+            dest_path=out_file,
+        )
+    except TelaClientError as exc:
+        raise ProviderError(str(exc)) from exc
+
+    with ctx.session_factory() as session:
+        # 若已有歌词/字幕版本，自动用 ffmpeg 烧录同步硬字幕
+        latest_lyrics = session.scalar(
+            select(LyricsRevision)
+            .where(LyricsRevision.task_id == task_id)
+            .order_by(LyricsRevision.created_at.desc())
+            .limit(1)
+        )
+        subtitle_style = _load_task_subtitle_style(ctx.storage_root, task_id)
+        final_video = (
+            _burn_lyrics_subtitles(
+                out_file, list(latest_lyrics.lines or []), workdir, style_cfg=subtitle_style
+            )
+            if latest_lyrics and latest_lyrics.lines
+            else out_file
+        )
+        asset = register_asset_file(
+            session,
+            ctx.storage_root,
+            final_video,
+            f"{task_name}-{mode}.mp4",
+            kind="video",
+            source="task_output",
+        )
+        task = session.get(Task, task_id)
+        if task is not None:
+            task.status = TaskStatus.publish.value
+        res_data = {
+            "asset_id": asset.id,
+            "video_id": result.get("video_id"),
+            "mode": mode,
+            "resolution": resolution,
+            "duration_seconds": duration_seconds,
+            "has_subtitles": final_video != out_file,
+        }
+        from .domain import Job
+
+        job_row = session.get(Job, ctx.job_id)
+        if job_row is not None:
+            job_row.payload = {**(job_row.payload or {}), "result": res_data}
+        session.flush()
+        return res_data

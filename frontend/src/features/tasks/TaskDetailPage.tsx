@@ -1,7 +1,10 @@
-import { Link, useParams } from 'react-router-dom'
-import { ClapperboardIcon } from 'lucide-react'
+import { useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ClapperboardIcon, DownloadIcon, Trash2Icon } from 'lucide-react'
+import { useQueryClient } from '@tanstack/react-query'
 
-import { useCancelJob, useTask, useTaskJobs, useWorkbench } from '@/api/hooks'
+import { api } from '@/api/client'
+import { errorMessage, useCancelJob, useTask, useTaskJobs, useWorkbench } from '@/api/hooks'
 import { isJobActive, type TaskStage } from '@/api/types'
 import {
   EmptyState,
@@ -38,8 +41,46 @@ const TAB_ITEMS = [
 
 export function TaskDetailPage() {
   const { taskId } = useParams<{ taskId: string }>()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const { data: task } = useTask(taskId)
   const { data: workbench } = useWorkbench(taskId)
+  const { data: taskJobs } = useTaskJobs(taskId)
+  const [deleting, setDeleting] = useState(false)
+
+  const latestDirectOutput = (() => {
+    const jobs = taskJobs?.items ?? []
+    for (const job of jobs) {
+      if (job.kind === 'direct_video_generation' && job.status === 'succeeded') {
+        const assetId = (job as { output?: { asset_id?: string; mode?: string; resolution?: string; duration_seconds?: number } }).output?.asset_id
+        if (assetId) {
+          return {
+            assetId,
+            jobId: job.id,
+            finishedAt: job.finished_at,
+          }
+        }
+      }
+    }
+    return null
+  })()
+
+  const handleDeleteTask = async () => {
+    if (!task || deleting) return
+    if (!window.confirm(`确定删除任务「${task.name}」吗？其关联的作业与生成产物也会一并删除（媒体库参考素材会保留）。`)) {
+      return
+    }
+    setDeleting(true)
+    try {
+      await api.deleteTask(task.id)
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+      queryClient.invalidateQueries({ queryKey: ['project-tasks', task.project_id] })
+      navigate(`/projects/${task.project_id}`)
+    } catch (err) {
+      alert(errorMessage(err))
+      setDeleting(false)
+    }
+  }
 
   return (
     <div className="flex flex-col gap-6">
@@ -61,6 +102,19 @@ export function TaskDetailPage() {
       <PageHeader
         title={task ? task.name : '任务工作台'}
         description="按阶段推进：音频分析 → 镜头拆解 → 生成视频 → 视频合成 → 字幕生成 → 发布"
+        actions={
+          task && (
+            <Button
+              variant="outline"
+              className="text-red-600 hover:bg-red-50 hover:text-red-700"
+              disabled={deleting}
+              onClick={() => void handleDeleteTask()}
+            >
+              <Trash2Icon />
+              {deleting ? '删除中…' : '删除任务'}
+            </Button>
+          )
+        }
       />
 
       {task && (
@@ -86,11 +140,50 @@ export function TaskDetailPage() {
                 {task.reference_audio_asset_id ? '已设置' : '—'}
               </FieldRow>
               <FieldRow label="水印">{task.watermark ? '开' : '关'}</FieldRow>
-              {task.prompt && (
-                <div className="md:col-span-3 lg:col-span-4">
-                  <FieldRow label="提示词">{task.prompt}</FieldRow>
+              {task.brief && (
+                <div className="mt-2 flex flex-col gap-1 border-t pt-2 md:col-span-3 lg:col-span-4">
+                  <span className="text-xs font-medium text-muted-foreground">创作要求</span>
+                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+                    {task.brief}
+                  </p>
                 </div>
               )}
+              {task.prompt && (
+                <div className="mt-2 flex flex-col gap-1 border-t pt-2 md:col-span-3 lg:col-span-4">
+                  <span className="text-xs font-medium text-muted-foreground">提示词</span>
+                  <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">
+                    {task.prompt}
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {latestDirectOutput && (
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+            <CardTitle className="text-base">生成结果</CardTitle>
+            <Button asChild variant="outline" size="sm">
+              <a
+                href={api.assetContentUrl(latestDirectOutput.assetId)}
+                download={`${task?.name ?? 'video'}.mp4`}
+              >
+                <DownloadIcon className="size-4" />
+                下载视频
+              </a>
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <div className="max-w-md overflow-hidden rounded-lg bg-black">
+              <video
+                key={latestDirectOutput.assetId}
+                src={api.assetContentUrl(latestDirectOutput.assetId)}
+                controls
+                preload="metadata"
+                className="max-h-72 w-full object-contain"
+              />
             </div>
           </CardContent>
         </Card>

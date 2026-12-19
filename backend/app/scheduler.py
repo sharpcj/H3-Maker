@@ -233,13 +233,24 @@ class JobScheduler:
             with self.db.session() as session:
                 j = session.get(Job, job_id)
                 if j is not None and j.status == JobStatus.running.value:
-                    j.status = JobStatus.failed.value
-                    j.error = f"{type(exc).__name__}: {exc}"[:4000]
-                    j.owner = None
-                    j.lease_expires_at = None
-                    j.finished_at = utcnow()
+                    from .pipeline import should_retry_pipeline_job
+
                     self._close_attempt(session, j, "failed", str(exc)[:2000])
-                    self._settle_run(session, j, RunStatus.failed)
+                    if not j.cancel_requested and should_retry_pipeline_job(j):
+                        logger.warning(
+                            "流水线单步失败，自动重试 (job=%s, attempt=%s)", job_id, j.attempt
+                        )
+                        j.status = JobStatus.queued.value
+                        j.error = f"重试中 ({type(exc).__name__}: {exc})"[:4000]
+                        j.owner = None
+                        j.lease_expires_at = None
+                    else:
+                        j.status = JobStatus.failed.value
+                        j.error = f"{type(exc).__name__}: {exc}"[:4000]
+                        j.owner = None
+                        j.lease_expires_at = None
+                        j.finished_at = utcnow()
+                        self._settle_run(session, j, RunStatus.failed)
             return
 
         with self.db.session() as session:
@@ -260,9 +271,11 @@ class JobScheduler:
                     self._attach_output(session, j, output)
                     self._settle_run(session, j, RunStatus.succeeded)
                     # 处理器产出新产物后推进任务流水线阶段
+                    from .pipeline import advance_pipeline_on_job_succeeded
                     from .services import refresh_task_status
 
                     refresh_task_status(session, j.task_id)
+                    advance_pipeline_on_job_succeeded(session, j)
 
     def _attach_output(self, session: Session, job: Job, output: dict) -> None:
         if job.run is None:

@@ -86,7 +86,7 @@ class MockLLMProvider:
         return None
 
     def capabilities(self) -> dict:
-        return {"tasks": ["storyboard_draft", "prompt_rewrite"], "async": False}
+        return {"tasks": ["storyboard_draft", "prompt_generate"], "async": False}
 
     def health_check(self) -> dict:
         return {"ok": True, "message": "mock 大模型可用"}
@@ -95,7 +95,27 @@ class MockLLMProvider:
         task = request.get("task")
         if task == "storyboard_draft":
             return self._storyboard_draft(request)
+        if task == "prompt_generate":
+            return self._prompt_generate(request)
         raise ProviderError(f"mock 大模型不支持的任务: {task}")
+
+    def _prompt_generate(self, request: dict) -> dict:
+        brief = str(request.get("brief") or "").strip()
+        if not brief:
+            raise ProviderError("生成提示词需要创作要求")
+        model = str(request.get("model") or "").strip()
+        segments = [brief.rstrip("。；;，, ")]
+        ref_names = []
+        for ref in request.get("references") or []:
+            name = str(ref.get("name") or "").strip()
+            if name:
+                ref_names.append(name + ("（主参考）" if ref.get("primary") else ""))
+        if ref_names:
+            segments.append("保持" + "、".join(ref_names) + "的形象一致")
+        if model:
+            segments.append(f"适配 {model} 视频模型的画面风格")
+        segments.append("构图稳定、主体突出、光影自然")
+        return {"prompt": "；".join(segments), "note": "mock 大模型生成的提示词，可手动修改"}
 
     def _storyboard_draft(self, request: dict) -> dict:
         duration_ms = int(request.get("duration_ms") or 0)

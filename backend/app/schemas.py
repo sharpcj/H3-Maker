@@ -43,13 +43,16 @@ class TaskCreate(BaseModel):
     reference_image_ids: list[str] = Field(default_factory=list, max_length=9)
     reference_audio_asset_id: str | None = None
     reference_video_asset_ids: list[str] = Field(default_factory=list, max_length=3)
+    # 创作要求（简述视频目标）；提示词为空时作为最终提示词
+    brief: str = Field(default="", max_length=7000)
     prompt: str = Field(default="", max_length=7000)
-    model: Literal["MiniMax-H3", "MiniMax-H3-Max"] = "MiniMax-H3"
-    resolution: Literal["480P", "768P", "2K"] = "768P"
+    model: str = Field(default="ref2va_fast", min_length=1, max_length=50)
+    resolution: str = Field(default="1280x704", min_length=1, max_length=20)
     aspect_ratio: Literal["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] = "16:9"
-    duration_seconds: int = Field(default=10, ge=4, le=15)
-    iteration_steps: int = Field(default=1, ge=1, le=10)
+    duration_seconds: int = Field(default=10, ge=4, le=600)
+    iteration_steps: int = Field(default=4, ge=1, le=20)
     watermark: bool = False
+    subtitle_style: dict[str, Any] | None = None
 
 
 class TaskUpdate(BaseModel):
@@ -57,12 +60,13 @@ class TaskUpdate(BaseModel):
     reference_image_ids: list[str] | None = Field(default=None, max_length=9)
     reference_audio_asset_id: str | None = None
     reference_video_asset_ids: list[str] | None = Field(default=None, max_length=3)
+    brief: str | None = Field(default=None, max_length=7000)
     prompt: str | None = Field(default=None, max_length=7000)
-    model: Literal["MiniMax-H3", "MiniMax-H3-Max"] | None = None
-    resolution: Literal["480P", "768P", "2K"] | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=50)
+    resolution: str | None = Field(default=None, min_length=1, max_length=20)
     aspect_ratio: Literal["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] | None = None
-    duration_seconds: int | None = Field(default=None, ge=4, le=15)
-    iteration_steps: int | None = Field(default=None, ge=1, le=10)
+    duration_seconds: int | None = Field(default=None, ge=4, le=600)
+    iteration_steps: int | None = Field(default=None, ge=1, le=20)
     watermark: bool | None = None
 
 
@@ -74,6 +78,7 @@ class TaskOut(BaseModel):
     reference_image_ids: list[str]
     reference_audio_asset_id: str | None
     reference_video_asset_ids: list[str]
+    brief: str = ""
     prompt: str
     model: str
     resolution: str
@@ -83,6 +88,16 @@ class TaskOut(BaseModel):
     watermark: bool
     created_at: datetime
     updated_at: datetime
+
+
+class PromptGenerate(BaseModel):
+    """由大模型基于创作要求 + 模型 + 参考素材生成视频提示词。"""
+    brief: str = Field(min_length=1, max_length=7000)
+    model: str = Field(default="MiniMax-H3", max_length=50)
+    reference_image_ids: list[str] = Field(default_factory=list, max_length=9)
+    reference_audio_asset_id: str | None = None
+    reference_video_asset_ids: list[str] = Field(default_factory=list, max_length=3)
+    provider_config_id: str | None = None
 
 
 class RunSubmit(BaseModel):
@@ -110,6 +125,7 @@ class JobOut(BaseModel):
     attempt: int
     cancel_requested: bool
     error: str | None = None
+    output: dict[str, Any] | None = None
     created_at: datetime
     started_at: datetime | None = None
     finished_at: datetime | None = None

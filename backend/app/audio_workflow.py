@@ -53,12 +53,19 @@ def prepare_shot_audio(ctx, shot_id: str, capabilities: dict) -> dict:
     return {**info, 'path': str(ctx.storage_root / asset.managed_path)}
 
 
-def plan_draft(draft: list[dict], duration_ms: int, max_seconds: int, quiet_candidates: list[dict]) -> list[dict]:
-    """将策划草案量化为连续帧区间，过长镜头分段；安静点仅供分段参考。"""
+def plan_draft(
+    draft: list[dict],
+    duration_ms: int,
+    max_seconds: int,
+    quiet_candidates: list[dict],
+    min_seconds: int = 0,
+) -> list[dict]:
+    """将策划草案量化为连续帧区间：过长镜头分段、过短镜头合并（12s~20s）；安静点仅供切点参考。"""
     total = audio.audio_frames(duration_ms)
     if max_seconds < 1:
         raise ProviderError('视频服务的生成时长上限无效')
     maximum = max_seconds * audio.FPS
+    minimum = max(0, min_seconds) * audio.FPS
     result = []
     cursor = 0
     for i, item in enumerate(draft):
@@ -72,7 +79,8 @@ def plan_draft(draft: list[dict], duration_ms: int, max_seconds: int, quiet_cand
         while first < last:
             end = min(last, first + maximum)
             if end < last:
-                candidates = [p['frame'] for p in quiet_candidates if first + maximum * .8 <= p['frame'] <= end]
+                low = max(first + minimum, int(first + maximum * 0.7))
+                candidates = [p['frame'] for p in quiet_candidates if low <= p['frame'] <= end]
                 if candidates:
                     end = max(candidates)
             result.append({**item, 'seq': len(result) + 1, 'start_frame': first, 'end_frame': end,
@@ -82,4 +90,51 @@ def plan_draft(draft: list[dict], duration_ms: int, max_seconds: int, quiet_cand
         cursor = last
     if not result or cursor != total:
         raise ProviderError('分镜未覆盖完整原曲')
+
+    # 合并过短镜头：当指定 min_seconds 且总时长超过 min_seconds 时，合并碎片镜头到 [min_seconds, max_seconds]
+    if minimum > 0 and len(result) > 1:
+        merged: list[dict] = []
+        for seg in result:
+            if not merged:
+                merged.append(seg)
+                continue
+            prev = merged[-1]
+            prev_len = prev['end_frame'] - prev['start_frame']
+            seg_len = seg['end_frame'] - seg['start_frame']
+            # 前一段太短，或当前段太短，且合并后不超过上限 → 直接合并
+            if (prev_len < minimum or seg_len < minimum) and (prev_len + seg_len <= maximum):
+                merged[-1] = {**prev, 'end_frame': seg['end_frame']}
+            else:
+                merged.append(seg)
+
+        # 若最后一段仍短于下限且前面有段，尝试在两段之间重新均衡切点
+        if len(merged) >= 2:
+            last_seg = merged[-1]
+            prev_seg = merged[-2]
+            if (last_seg['end_frame'] - last_seg['start_frame']) < minimum:
+                span = last_seg['end_frame'] - prev_seg['start_frame']
+                if span <= maximum:
+                    merged[-2] = {**prev_seg, 'end_frame': last_seg['end_frame']}
+                    merged.pop()
+                else:
+                    mid = prev_seg['start_frame'] + span // 2
+                    lo = max(prev_seg['start_frame'] + minimum, last_seg['end_frame'] - maximum)
+                    hi = min(prev_seg['start_frame'] + maximum, last_seg['end_frame'] - minimum)
+                    if lo <= hi:
+                        cands = [p['frame'] for p in quiet_candidates if lo <= p['frame'] <= hi]
+                        split = min(cands, key=lambda f: abs(f - mid)) if cands else mid
+                        merged[-2] = {**prev_seg, 'end_frame': split}
+                        merged[-1] = {**last_seg, 'start_frame': split}
+
+        result = [
+            {
+                **seg,
+                'seq': idx + 1,
+                'start_ms': audio.frame_ms(seg['start_frame']),
+                'end_ms': audio.frame_ms(seg['end_frame']),
+                'target_duration_ms': audio.frame_ms(seg['end_frame'] - seg['start_frame']),
+            }
+            for idx, seg in enumerate(merged)
+        ]
+
     return result

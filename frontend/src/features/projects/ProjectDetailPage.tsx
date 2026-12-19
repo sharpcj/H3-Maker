@@ -1,13 +1,10 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ClapperboardIcon, FlaskConicalIcon, PlusIcon, Trash2Icon } from 'lucide-react'
+import { ClapperboardIcon, FlaskConicalIcon, PlayIcon, PlusIcon, Trash2Icon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
 import {
   errorMessage,
-  useAssets,
-  useCharacters,
-  useCreateTask,
   useProject,
   useProjectTasks,
   useSubmitRun,
@@ -29,26 +26,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import { cn, formatDuration, formatTime } from '@/lib/utils'
+import { cn, formatTime } from '@/lib/utils'
 import type { TaskStage } from '@/api/types'
-
-const NONE_VALUE = '__none__'
-
-const RESOLUTIONS = ['480P', '768P', '2K'] as const
-const ASPECT_RATIOS = ['adaptive', '21:9', '16:9', '4:3', '1:1', '3:4', '9:16'] as const
-const MODELS = ['MiniMax-H3', 'MiniMax-H3-Max'] as const
 
 export function ProjectDetailPage() {
   const { projectId } = useParams<{ projectId: string }>()
@@ -57,9 +37,33 @@ export function ProjectDetailPage() {
   const submitRun = useSubmitRun(projectId)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
-  const [createOpen, setCreateOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null)
+  const [previewVideo, setPreviewVideo] = useState<{ title: string; assetId: string } | null>(null)
+
+  const handleDeleteTask = async (
+    event: React.MouseEvent,
+    taskId: string,
+    taskName: string,
+  ) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (deletingTaskId) return
+    if (!window.confirm(`确定删除任务「${taskName}」吗？其关联的作业与生成产物也会一并删除。`)) {
+      return
+    }
+    setDeletingTaskId(taskId)
+    try {
+      await api.deleteTask(taskId)
+      queryClient.invalidateQueries({ queryKey: ['project-tasks', projectId] })
+      queryClient.invalidateQueries({ queryKey: ['tasks'] })
+    } catch (deleteError) {
+      alert(errorMessage(deleteError))
+    } finally {
+      setDeletingTaskId(null)
+    }
+  }
 
   const handleDeleteProject = async () => {
     if (!projectId) return
@@ -103,7 +107,7 @@ export function ProjectDetailPage() {
               <FlaskConicalIcon />
               模拟生成任务
             </Button>
-            <Button onClick={() => setCreateOpen(true)}>
+            <Button onClick={() => navigate(`/projects/${projectId}/tasks/new`)}>
               <PlusIcon />
               新建任务
             </Button>
@@ -138,14 +142,6 @@ export function ProjectDetailPage() {
         <p className="text-sm text-red-600">{errorMessage(submitRun.error)}</p>
       )}
 
-      {projectId && (
-        <CreateTaskDialog
-          projectId={projectId}
-          open={createOpen}
-          onOpenChange={setCreateOpen}
-        />
-      )}
-
       {error && <p className="text-sm text-red-600">{errorMessage(error)}</p>}
 
       {isLoading && (
@@ -161,7 +157,7 @@ export function ProjectDetailPage() {
           icon={<ClapperboardIcon className="size-5" />}
           title="还没有视频制作任务"
           description="新建任务并填写 MiniMax H3 生成参数，即可推进生成流水线。"
-          action={<Button onClick={() => setCreateOpen(true)}><PlusIcon />新建任务</Button>}
+          action={<Button onClick={() => navigate(`/projects/${projectId}/tasks/new`)}><PlusIcon />新建任务</Button>}
         />
       )}
 
@@ -173,16 +169,53 @@ export function ProjectDetailPage() {
                 <h2 className="min-w-0 truncate text-sm font-semibold group-hover:text-indigo-700">
                   {task.name}
                 </h2>
-                <span className="ml-auto text-xs text-muted-foreground">
-                  创建于 {formatTime(task.created_at)}
-                </span>
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <span className="text-xs text-muted-foreground">
+                    创建于 {formatTime(task.created_at)}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-muted-foreground hover:text-destructive"
+                    disabled={deletingTaskId === task.id}
+                    onClick={(e) => void handleDeleteTask(e, task.id, task.name)}
+                    title="删除任务"
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
               </div>
-              <div className="mt-3">
+              <div className="mt-2.5 flex flex-wrap items-center gap-3">
                 <StageTrack
                   stage={task.status as TaskStage}
                   shots={task.shots}
                   selected={task.selected}
                 />
+                {task.output_video_asset_id && (
+                  <button
+                    type="button"
+                    aria-label="播放生成视频"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setPreviewVideo({ title: task.name, assetId: task.output_video_asset_id! })
+                    }}
+                    className="group/vid relative size-14 shrink-0 overflow-hidden rounded-lg bg-black"
+                  >
+                    <video
+                      src={api.assetContentUrl(task.output_video_asset_id)}
+                      preload="metadata"
+                      muted
+                      className="h-full w-full object-cover"
+                    />
+                    <span className="absolute inset-0 flex items-center justify-center bg-black/35 transition-colors group-hover/vid:bg-black/50">
+                      <span className="flex size-7 items-center justify-center rounded-full bg-white/90 text-slate-900 shadow">
+                        <PlayIcon className="ml-0.5 size-3.5 fill-current" />
+                      </span>
+                    </span>
+                  </button>
+                )}
               </div>
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-400">
                 <span>{task.model}</span>
@@ -204,260 +237,26 @@ export function ProjectDetailPage() {
           ))}
         </div>
       )}
+
+      <Dialog open={previewVideo !== null} onOpenChange={(open) => !open && setPreviewVideo(null)}>
+        <DialogContent className="max-w-2xl p-4">
+          <DialogHeader>
+            <DialogTitle>{previewVideo?.title ?? '视频预览'}</DialogTitle>
+          </DialogHeader>
+          {previewVideo && (
+            <div className="overflow-hidden rounded-lg bg-black">
+              <video
+                key={previewVideo.assetId}
+                src={api.assetContentUrl(previewVideo.assetId)}
+                controls
+                autoPlay
+                className="mx-auto max-h-[65vh] w-full object-contain"
+              />
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }
 
-// ---------- 新建任务（MiniMax H3 参数） ----------
-
-function CreateTaskDialog({
-  projectId,
-  open,
-  onOpenChange,
-}: {
-  projectId: string
-  open: boolean
-  onOpenChange: (open: boolean) => void
-}) {
-  const createTask = useCreateTask(projectId)
-  const { data: characters } = useCharacters()
-  const { data: assets } = useAssets()
-
-  const [name, setName] = useState('')
-  const [prompt, setPrompt] = useState('')
-  const [imageIds, setImageIds] = useState<string[]>([])
-  const [audioId, setAudioId] = useState('')
-  const [videoIds, setVideoIds] = useState<string[]>([])
-  const [model, setModel] = useState<string>('MiniMax-H3')
-  const [resolution, setResolution] = useState<string>('768P')
-  const [aspectRatio, setAspectRatio] = useState<string>('16:9')
-  const [duration, setDuration] = useState(10)
-  const [iterationSteps, setIterationSteps] = useState(1)
-  const [watermark, setWatermark] = useState(false)
-
-  const audioAssets = (assets?.items ?? []).filter((asset) => asset.kind === 'audio')
-  const videoAssets = (assets?.items ?? []).filter((asset) => asset.kind === 'video')
-  const characterImages = (characters ?? []).flatMap((character) =>
-    character.images.map((image) => ({ character, image })),
-  )
-
-  const toggleId = (list: string[], id: string, max: number): string[] => {
-    if (list.includes(id)) return list.filter((item) => item !== id)
-    if (list.length >= max) return list
-    return [...list, id]
-  }
-
-  const handleSubmit = (event: React.FormEvent) => {
-    event.preventDefault()
-    if (!name.trim()) return
-    createTask.mutate(
-      {
-        name: name.trim(),
-        prompt: prompt.trim(),
-        reference_image_ids: imageIds,
-        reference_audio_asset_id: audioId || null,
-        reference_video_asset_ids: videoIds,
-        model,
-        resolution,
-        aspect_ratio: aspectRatio,
-        duration_seconds: duration,
-        iteration_steps: iterationSteps,
-        watermark,
-      },
-      {
-        onSuccess: () => {
-          setName('')
-          setPrompt('')
-          setImageIds([])
-          setAudioId('')
-          setVideoIds([])
-          onOpenChange(false)
-        },
-      },
-    )
-  }
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>新建视频制作任务</DialogTitle>
-          <DialogDescription>
-            一个任务对应一支视频的完整制作流水线；参数对齐 MiniMax H3 视频生成。
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="task-name">任务名称 *</Label>
-              <Input
-                id="task-name"
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="例如：夏日单曲 MV"
-                autoFocus
-              />
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>模型</Label>
-              <Select value={model} onValueChange={setModel}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {MODELS.map((item) => (
-                    <SelectItem key={item} value={item}>{item}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="task-prompt">提示词 / 创作要求（H3 text）</Label>
-            <Textarea
-              id="task-prompt"
-              value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
-              placeholder="画面风格、情绪、运镜要求…"
-              className="min-h-20"
-            />
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-3">
-            <div className="flex flex-col gap-1.5">
-              <Label>分辨率</Label>
-              <Select value={resolution} onValueChange={setResolution}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {RESOLUTIONS.map((item) => (
-                    <SelectItem key={item} value={item}>{item}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>宽高比</Label>
-              <Select value={aspectRatio} onValueChange={setAspectRatio}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  {ASPECT_RATIOS.map((item) => (
-                    <SelectItem key={item} value={item}>{item}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="flex flex-col gap-1.5">
-                <Label>时长（秒）</Label>
-                <Input
-                  type="number"
-                  min={4}
-                  max={15}
-                  value={duration}
-                  onChange={(event) => setDuration(Number(event.target.value))}
-                />
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <Label>迭代步数</Label>
-                <Input
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={iterationSteps}
-                  onChange={(event) => setIterationSteps(Number(event.target.value))}
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <Label>参考图（最多 9 张）</Label>
-            {characterImages.length === 0 ? (
-              <p className="text-xs text-muted-foreground">
-                还没有角色参考图，可先到「图片素材」上传或生成。
-              </p>
-            ) : (
-              <ul className="grid max-h-40 gap-1.5 overflow-y-auto sm:grid-cols-2">
-                {characterImages.map(({ character, image }) => (
-                  <li key={image.id}>
-                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm hover:bg-slate-50">
-                      <input
-                        type="checkbox"
-                        checked={imageIds.includes(image.id)}
-                        onChange={() => setImageIds((prev) => toggleId(prev, image.id, 9))}
-                      />
-                      <span className="min-w-0 truncate">
-                        {character.name} · {image.source === 'generated' ? '生成图' : '上传图'}
-                        {image.is_primary ? '（主图）' : ''}
-                      </span>
-                    </label>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label>参考音频</Label>
-              <Select
-                value={audioId || NONE_VALUE}
-                onValueChange={(value) => setAudioId(value === NONE_VALUE ? '' : value)}
-              >
-                <SelectTrigger><SelectValue placeholder="未选择" /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NONE_VALUE}>未选择</SelectItem>
-                  {audioAssets.map((asset) => (
-                    <SelectItem key={asset.id} value={asset.id}>
-                      {asset.original_name}
-                      {asset.media_info?.duration_ms != null
-                        ? `（${formatDuration(asset.media_info.duration_ms)}）`
-                        : ''}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              <Label>参考视频（最多 3 段）</Label>
-              {videoAssets.length === 0 ? (
-                <p className="text-xs text-muted-foreground">媒体库暂无视频。</p>
-              ) : (
-                <ul className="max-h-28 space-y-1 overflow-y-auto">
-                  {videoAssets.map((asset) => (
-                    <li key={asset.id}>
-                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm hover:bg-slate-50">
-                        <input
-                          type="checkbox"
-                          checked={videoIds.includes(asset.id)}
-                          onChange={() => setVideoIds((prev) => toggleId(prev, asset.id, 3))}
-                        />
-                        <span className="min-w-0 truncate">{asset.original_name}</span>
-                      </label>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
-
-          <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
-            <Switch checked={watermark} onCheckedChange={setWatermark} />
-            添加水印
-          </label>
-
-          {createTask.isError && (
-            <p className="text-sm text-red-600">{errorMessage(createTask.error)}</p>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-              取消
-            </Button>
-            <Button type="submit" disabled={createTask.isPending || !name.trim()}>
-              {createTask.isPending ? '创建中…' : '创建任务'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}

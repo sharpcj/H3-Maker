@@ -49,6 +49,30 @@ def test_create_project_requires_image_cover(client, cover_asset_id):
     assert ok.json()["cover_asset_id"] == cover_asset_id
 
 
+def test_task_brief_and_prompt_generate(client, project_id):
+    # 创建任务：创作要求与提示词分开存储
+    task = client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        json={"name": "带创作要求", "brief": "生成一支圈圈唱歌的温馨 MV"},
+    ).json()
+    assert task["brief"] == "生成一支圈圈唱歌的温馨 MV"
+    assert task["prompt"] == ""
+
+    # AI 生成提示词（mock 大模型，默认 provider）
+    gen = client.post("/api/v1/tasks/prompt-generate", json={
+        "brief": "生成一支圈圈唱歌的温馨 MV",
+        "model": "MiniMax-H3",
+    })
+    assert gen.status_code == 200
+    prompt = gen.json()["prompt"]
+    # mock 提示词包含创作要求与模型信息
+    assert "生成一支圈圈唱歌的温馨 MV" in prompt
+    assert "MiniMax-H3" in prompt
+
+    # 创作要求为空被拒绝
+    assert client.post("/api/v1/tasks/prompt-generate", json={"brief": "   "}).status_code == 422
+
+
 def test_delete_project_cascades_tasks(client, project_id, cover_asset_id):
     import io
     import wave
@@ -143,7 +167,8 @@ def test_create_task_under_project(client, project_id):
     assert response.status_code == 201
     body = response.json()
     assert body["project_id"] == project_id
-    assert body["status"] == "audio_analysis"
+    assert body["status"] == "video_generation"
+    assert body["pipeline_kind"] == "direct_video"
     assert body["iteration_steps"] == 2
     assert body["project_name"] == "测试项目"
 

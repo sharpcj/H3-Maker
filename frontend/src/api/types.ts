@@ -36,6 +36,7 @@ export interface Task {
   reference_image_ids: string[]
   reference_audio_asset_id: string | null
   reference_video_asset_ids: string[]
+  brief: string
   prompt: string
   model: string
   resolution: string
@@ -51,6 +52,35 @@ export interface Task {
   selected?: number
   render_status?: string
   render_error?: string | null
+  output_video_asset_id?: string | null
+}
+
+export interface SubtitleStyle {
+  enabled: boolean
+  font_name: string
+  font_size: number
+  primary_color: string
+  outline_enabled: boolean
+  outline_color: string
+  bold: boolean
+  italic: boolean
+  pos_x: number
+  pos_y: number
+}
+
+export interface TaskPresetParams {
+  model: EngineModeId
+  size_preset: string
+  duration: number
+  keep_reference_audio: boolean
+  watermark: boolean
+  subtitle_style: SubtitleStyle
+}
+
+export interface TaskPreset {
+  id: string
+  name: string
+  params: TaskPresetParams
 }
 
 export interface TaskCreateInput {
@@ -58,6 +88,7 @@ export interface TaskCreateInput {
   reference_image_ids?: string[]
   reference_audio_asset_id?: string | null
   reference_video_asset_ids?: string[]
+  brief?: string
   prompt?: string
   model?: string
   resolution?: string
@@ -65,6 +96,7 @@ export interface TaskCreateInput {
   duration_seconds?: number
   iteration_steps?: number
   watermark?: boolean
+  subtitle_style?: SubtitleStyle
 }
 
 export interface ProjectPage {
@@ -375,4 +407,54 @@ export interface ProviderConfig {
   name: string
   config: Record<string, unknown>
   is_default: boolean
+}
+
+// ---------- Tela 引擎控制 ----------
+
+export type EngineModeId =
+  | 'ref2va_fast'
+  | 'ref2va_hq'
+  | 'fl2va_fast'
+  | 'fl2va_hq'
+  | 'viggle_swap'
+  | 'viggle_edit'
+
+export interface GpuInfo {
+  index: number
+  name: string
+  memory_used_mb: number
+  memory_total_mb: number
+  utilization_gpu: number
+  temperature_c: number
+}
+
+export interface EngineStatus {
+  online: boolean
+  base_url: string
+  profile: string | null
+  state: 'offline' | 'stopped' | 'starting' | 'running' | 'error'
+  active_mode: EngineModeId | null
+  pid: number | null
+  last_error: string | null
+  supported_modes: string[]
+  gpu: {
+    available: boolean
+    error?: string
+    gpus: GpuInfo[]
+  }
+}
+
+export type QueueOverallStatus = 'idle' | 'running' | 'completed'
+export type TaskQueueState = 'pending' | 'running' | 'completed' | 'failed'
+
+export interface QueueStatus {
+  status: QueueOverallStatus
+  running: boolean
+  counts: {
+    pending: number
+    running: number
+    completed: number
+    failed: number
+  }
+  task_states: Record<string, TaskQueueState>
 }

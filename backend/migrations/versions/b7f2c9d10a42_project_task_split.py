@@ -161,15 +161,19 @@ def upgrade() -> None:
         op.drop_table("project_inputs")
 
     # 7. 按既有产物推导每个任务的流水线状态
+    # 用原生 SQL 而非 Task ORM 模型：迁移须与模型后续新增列解耦
     from sqlalchemy.orm import Session
 
     from app import services
-    from app.domain import Task
 
     with Session(bind) as session:
-        for task in session.execute(sa.select(Task)).scalars():
-            stage, _detail = services.task_stage_detail(session, task.id)
-            task.status = stage
+        task_ids = list(session.execute(sa.text("SELECT id FROM tasks")).scalars())
+        for task_id in task_ids:
+            stage, _detail = services.task_stage_detail(session, task_id)
+            session.execute(
+                sa.text("UPDATE tasks SET status = :status WHERE id = :id"),
+                {"status": stage, "id": task_id},
+            )
         session.flush()
 
 

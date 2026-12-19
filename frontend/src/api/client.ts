@@ -4,6 +4,8 @@ import type {
   Character,
   CheckReport,
   CompositionRevision,
+  EngineModeId,
+  EngineStatus,
   Health,
   ImportRecord,
   Job,
@@ -15,12 +17,15 @@ import type {
   ProjectPage,
   ProviderConfig,
   PublishRun,
+  QueueStatus,
   Render,
   Run,
   RunAccepted,
   StoryboardRevision,
   Task,
   TaskCreateInput,
+  TaskPreset,
+  TaskPresetParams,
 } from './types'
 
 const BASE = '/api/v1'
@@ -114,6 +119,23 @@ export const api = {
     request<Task[]>(`/projects/${projectId}/tasks`),
   createTask: (projectId: string, body: TaskCreateInput) =>
     request<Task>(`/projects/${projectId}/tasks`, { method: 'POST', body: JSON.stringify(body) }),
+  enqueueDirectVideo: (taskId: string) =>
+    request<{ job_id: string; task_id: string; status: string }>(
+      `/tasks/${taskId}/direct-generate`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  deleteTask: (taskId: string) =>
+    request<void>(`/tasks/${taskId}`, { method: 'DELETE' }),
+  getQueueStatus: () => request<QueueStatus>('/queue/status'),
+  startQueue: () => request<QueueStatus>('/queue/start', { method: 'POST', body: JSON.stringify({}) }),
+  stopQueue: () => request<QueueStatus>('/queue/stop', { method: 'POST', body: JSON.stringify({}) }),
+  generateTaskPrompt: (body: {
+    brief: string
+    model?: string
+    reference_image_ids?: string[]
+    reference_audio_asset_id?: string | null
+    reference_video_asset_ids?: string[]
+  }) => request<{ prompt: string }>('/tasks/prompt-generate', { method: 'POST', body: JSON.stringify(body) }),
   patchTask: (taskId: string, body: Record<string, unknown>) =>
     request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   cancelTask: (taskId: string) =>
@@ -284,4 +306,99 @@ export const api = {
     request<{ ok: boolean }>(`/providers/${id}/set-default`, { method: 'POST' }),
   healthCheckProvider: (id: string) =>
     request<{ ok: boolean; message: string }>(`/providers/${id}/health-check`),
+
+  // ---- Tela 引擎控制 ----
+  getEngineConfig: () => request<{ base_url: string }>('/engine/config'),
+  updateEngineConfig: (baseUrl: string) =>
+    request<{ base_url: string }>('/engine/config', {
+      method: 'PUT',
+      body: JSON.stringify({ base_url: baseUrl }),
+    }),
+  getEngineStatus: () => request<EngineStatus>('/engine/status'),
+  startEngine: (mode: EngineModeId) =>
+    request<EngineStatus>('/engine/start', {
+      method: 'POST',
+      body: JSON.stringify({ mode }),
+    }),
+  stopEngine: () =>
+    request<EngineStatus>('/engine/stop', { method: 'POST', body: JSON.stringify({}) }),
+  releaseEngineVram: () =>
+    request<EngineStatus>('/engine/release-vram', { method: 'POST', body: JSON.stringify({}) }),
+
+  // ---- 大模型配置（多组保存与切换） ----
+  listLlmConfigs: () =>
+    request<{
+      active_id: string | null
+      items: Array<{
+        id: string
+        name: string
+        base_url: string
+        model: string
+        has_api_key: boolean
+        api_key_masked: string
+        is_active: boolean
+      }>
+    }>('/settings/llm'),
+  createLlmConfig: (body: { name: string; base_url: string; api_key?: string; model?: string; set_active?: boolean }) =>
+    request<{
+      active_id: string | null
+      items: Array<{
+        id: string
+        name: string
+        base_url: string
+        model: string
+        has_api_key: boolean
+        api_key_masked: string
+        is_active: boolean
+      }>
+    }>('/settings/llm', { method: 'POST', body: JSON.stringify(body) }),
+  activateLlmConfig: (id: string) =>
+    request<{
+      active_id: string | null
+      items: Array<{
+        id: string
+        name: string
+        base_url: string
+        model: string
+        has_api_key: boolean
+        api_key_masked: string
+        is_active: boolean
+      }>
+    }>(`/settings/llm/${id}/activate`, { method: 'POST', body: JSON.stringify({}) }),
+  updateLlmConfig: (id: string, body: { name: string; base_url: string; api_key?: string; model?: string }) =>
+    request<{
+      active_id: string | null
+      items: Array<{
+        id: string
+        name: string
+        base_url: string
+        model: string
+        has_api_key: boolean
+        api_key_masked: string
+        is_active: boolean
+      }>
+    }>(`/settings/llm/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  deleteLlmConfig: (id: string) =>
+    request<{
+      active_id: string | null
+      items: Array<{
+        id: string
+        name: string
+        base_url: string
+        model: string
+        has_api_key: boolean
+        api_key_masked: string
+        is_active: boolean
+      }>
+    }>(`/settings/llm/${id}`, { method: 'DELETE' }),
+
+  // ---- 任务参数预设 ----
+  listTaskPresets: () => request<{ items: TaskPreset[] }>('/settings/task-presets'),
+  createTaskPreset: (body: { name: string; params: TaskPresetParams }) =>
+    request<{ item: TaskPreset; items: TaskPreset[] }>('/settings/task-presets', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteTaskPreset: (id: string) =>
+    request<{ items: TaskPreset[] }>(`/settings/task-presets/${id}`, { method: 'DELETE' }),
 }
