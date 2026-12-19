@@ -254,7 +254,150 @@ def song_analysis_handler(ctx: JobContext) -> dict:
 # ---------- M2：歌词识别 / 对齐 ----------
 
 
-def _transcribe_with_local_whisperx(audio_file: Path, workdir: Path) -> dict | None:
+def _llm_split_lyric_lines(storage_root: Path, text: str) -> list[str] | None:
+    """若设置页已配置大模型，请其仅按自然乐句断行（不增删改字）。"""
+    import urllib.request as _urllib_request
+
+    cfg_path = storage_root / "llm_config.json"
+    if not cfg_path.is_file():
+        return None
+    try:
+        store = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(store, dict) and isinstance(store.get("items"), list):
+            active_id = store.get("active_id")
+            items = store["items"]
+            chosen = next((i for i in items if i.get("id") == active_id), None) or (items[0] if items else None)
+        elif isinstance(store, dict) and store.get("base_url"):
+            chosen = store
+        else:
+            chosen = None
+        if not chosen or not str(chosen.get("base_url", "")).strip():
+            return None
+        base_url = str(chosen["base_url"]).strip().rstrip("/")
+        api_key = str(chosen.get("api_key", "")).strip()
+        model = str(chosen.get("model", "")).strip() or "default"
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = {
+            "model": model,
+            "temperature": 0.1,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是歌词排版助手。请把用户提供的连续歌词按自然乐句断行，每行一句（通常 6~14 字），"
+                        "严格保留原文的每一个字，不要增删改字，不要加序号或解释，只输出断行后的歌词。"
+                    ),
+                },
+                {"role": "user", "content": text},
+            ],
+        }
+        req = _urllib_request.Request(
+            f"{base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with _urllib_request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            content = str((data.get("choices") or [{}])[0].get("message", {}).get("content", "")).strip()
+            lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
+            return lines if len(lines) >= 2 else None
+    except Exception:
+        return None
+
+
+def _map_chunks_to_timestamps(
+    chunks: list[str], start_ms: int, end_ms: int, words: list[dict] | None = None
+) -> list[dict]:
+    import re
+
+    if len(chunks) == 1:
+        return [{"start_ms": start_ms, "end_ms": end_ms, "text": chunks[0]}]
+
+    # 优先使用 WhisperX 词级真实时间戳按字符序精确对齐每一句
+    if words:
+        char_times: list[tuple[int, int]] = []
+        for w in words:
+            token = re.sub(r"[\s，。！？、；,;!?]+", "", str(w.get("word") or ""))
+            if not token:
+                continue
+            if "start" in w and "end" in w:
+                ws = int(round(float(w["start"]) * 1000))
+                we = max(ws, int(round(float(w["end"]) * 1000)))
+            elif char_times:
+                ws, we = char_times[-1][1], char_times[-1][1]
+            else:
+                ws, we = start_ms, start_ms
+            n = len(token)
+            for k in range(n):
+                cs = ws + int((we - ws) * k / n)
+                ce = ws + int((we - ws) * (k + 1) / n)
+                char_times.append((cs, max(cs, ce)))
+
+        if char_times:
+            out: list[dict] = []
+            idx = 0
+            total_t = len(char_times)
+            for i, chunk in enumerate(chunks):
+                clean_len = max(1, len(re.sub(r"[\s，。！？、；,;!?]+", "", chunk)))
+                c_start_idx = min(idx, total_t - 1)
+                c_end_idx = (total_t - 1) if i == len(chunks) - 1 else min(total_t - 1, idx + clean_len - 1)
+                s_ms = char_times[c_start_idx][0]
+                last_char_s, last_char_e = char_times[c_end_idx]
+                # WhisperX 对齐常把句末单字拉长覆盖到停顿空白，超过 700ms 时自然收尾，留出句间空白
+                if i < len(chunks) - 1 and (last_char_e - last_char_s) > 700:
+                    e_ms = last_char_s + 600
+                else:
+                    e_ms = max(s_ms + 200, last_char_e)
+                out.append({"start_ms": s_ms, "end_ms": max(s_ms + 200, e_ms), "text": chunk})
+                idx = c_end_idx + 1
+            return out
+
+    # 回退：无词级时间戳时按字数比例插值
+    total_chars = sum(len(c) for c in chunks) or 1
+    span = end_ms - start_ms
+    cursor = start_ms
+    out = []
+    for i, chunk in enumerate(chunks):
+        if i == len(chunks) - 1:
+            seg_end = end_ms
+        else:
+            dur = max(300, int(round(span * (len(chunk) / total_chars))))
+            seg_end = min(end_ms, cursor + dur)
+        out.append({"start_ms": cursor, "end_ms": max(cursor, seg_end), "text": chunk})
+        cursor = seg_end
+    return out
+
+
+def _split_whisperx_segment(seg: dict, storage_root: Path | None = None) -> list[dict]:
+    """按自然语义断句：优先用已配置大模型按乐句断行，再用 WhisperX 词级时间戳精确对齐每句起止时间。"""
+    import re
+
+    text = str(seg.get("text") or "").strip()
+    if not text:
+        return []
+    start_ms = int(round(float(seg.get("start", 0.0)) * 1000))
+    end_ms = max(start_ms + 200, int(round(float(seg.get("end", 0.0)) * 1000)))
+    words = seg.get("words") or []
+
+    # 1. 较长片段优先请已配置的大模型做自然乐句断行（保证语义100%完整）
+    if storage_root is not None and len(text) > 14:
+        llm_lines = _llm_split_lyric_lines(storage_root, text)
+        if llm_lines:
+            return _map_chunks_to_timestamps(llm_lines, start_ms, end_ms, words=words)
+
+    # 2. 其次按标点/空白断句
+    chunks = [p.strip() for p in re.split(r"[，。！？、；,;!?]+|\s+", text) if p.strip()]
+    if not chunks:
+        chunks = [text]
+    return _map_chunks_to_timestamps(chunks, start_ms, end_ms, words=words)
+
+
+def _transcribe_with_local_whisperx(
+    audio_file: Path, workdir: Path, storage_root: Path | None = None
+) -> dict | None:
     """若本机存在 ~/whisperx.sh（且非 pytest 环境），调用 WhisperX 真实识别歌词与时间戳。"""
     import os
     import subprocess
@@ -289,15 +432,10 @@ def _transcribe_with_local_whisperx(audio_file: Path, workdir: Path) -> dict | N
         json_file = candidates[0]
 
     data = json.loads(json_file.read_text(encoding="utf-8"))
-    lines = []
+    lines: list[dict] = []
     for seg in data.get("segments") or []:
-        text = str(seg.get("text") or "").strip()
-        if not text:
-            continue
-        start_ms = int(round(float(seg.get("start", 0.0)) * 1000))
-        end_ms = int(round(float(seg.get("end", 0.0)) * 1000))
-        lines.append({"start_ms": start_ms, "end_ms": max(start_ms, end_ms), "text": text})
-    return {"lines": lines, "precision": "line"}
+        lines.extend(_split_whisperx_segment(seg, storage_root=storage_root))
+    return {"lines": lines, "precision": "sentence"}
 
 
 @register_handler("lyrics_transcribe", idempotent_local=True)
@@ -321,7 +459,7 @@ def lyrics_transcribe_handler(ctx: JobContext) -> dict:
             kind, source = "manual", "manual_import"
         else:
             whisperx_dir = ctx.storage_root / "jobs" / ctx.job_id / "whisperx"
-            wx_result = _transcribe_with_local_whisperx(path, whisperx_dir)
+            wx_result = _transcribe_with_local_whisperx(path, whisperx_dir, ctx.storage_root)
             if wx_result is not None:
                 result = wx_result
                 kind, source = "recognized", "whisperx"

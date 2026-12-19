@@ -31,7 +31,7 @@ import { ChecksPanel, ComposePanel, PublishPanel } from '@/features/projects/pro
 import { StoryboardPanel } from '@/features/projects/storyboard-panel'
 
 const TAB_ITEMS = [
-  { key: 'lyrics', label: '歌曲与歌词' },
+  { key: 'lyrics', label: '音频与字幕' },
   { key: 'storyboard', label: '分镜' },
   { key: 'compose', label: '合成' },
   { key: 'checks', label: '检查' },

@@ -186,12 +186,14 @@ export function ProjectDetailPage() {
                   </Button>
                 </div>
               </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-3">
-                <StageTrack
-                  stage={task.status as TaskStage}
-                  shots={task.shots}
-                  selected={task.selected}
-                />
+              <div className="mt-2.5 flex flex-wrap items-center gap-4">
+                <div className="min-w-0 lg:w-[700px] lg:shrink-0">
+                  <StageTrack
+                    stage={task.status as TaskStage}
+                    shots={task.shots}
+                    selected={task.selected}
+                  />
+                </div>
                 {task.output_video_asset_id && (
                   <button
                     type="button"

@@ -1,25 +1,15 @@
-import { useRef, useState } from 'react'
-import { MusicIcon, SparklesIcon } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { MusicIcon, SaveIcon, SparklesIcon } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 
-import { errorMessage, useWorkbench } from '@/api/hooks'
+import { errorMessage, useTaskJobs, useWorkbench } from '@/api/hooks'
 import { api } from '@/api/client'
+import { isJobActive, type LyricsRevision, type Task } from '@/api/types'
 import { EmptyState, FieldRow } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import { formatDuration } from '@/lib/utils'
-import type { LyricsRevision, Task } from '@/api/types'
 
 interface PanelProps {
   taskId: string
@@ -32,29 +22,97 @@ interface PanelProps {
 export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
   const queryClient = useQueryClient()
   const { data: workbench } = useWorkbench(taskId)
+  const { data: taskJobs } = useTaskJobs(taskId)
   const [windowSeconds, setWindowSeconds] = useState(.25)
   const audioRef = useRef<HTMLAudioElement>(null)
-  const [manualText, setManualText] = useState('')
-  const [wordLevel, setWordLevel] = useState(false)
-  const [editing, setEditing] = useState<LyricsRevision | null>(null)
+  const [recognizing, setRecognizing] = useState(false)
+  const [pendingJobId, setPendingJobId] = useState<string | null>(null)
+  const [savingLines, setSavingLines] = useState(false)
+  const [savedNotice, setSavedNotice] = useState<string | null>(null)
 
   const lyrics: LyricsRevision[] = workbench?.lyrics ?? []
   const latest = lyrics[0] ?? null
   const analysis = workbench?.analysis?.[0]
 
+  const activeTranscribeJob = (taskJobs?.items ?? []).find(
+    (j) => j.kind === 'lyrics_transcribe' && isJobActive(j.status),
+  )
+  const pendingJobRow = pendingJobId
+    ? (taskJobs?.items ?? []).find((j) => j.id === pendingJobId)
+    : null
+  const isTranscribing =
+    recognizing ||
+    Boolean(activeTranscribeJob) ||
+    Boolean(pendingJobId && (!pendingJobRow || isJobActive(pendingJobRow.status)))
+
+  const [draftLines, setDraftLines] = useState<Array<{ start_ms: number; end_ms: number; text: string }>>([])
+
+  useEffect(() => {
+    setDraftLines((latest?.lines ?? []).map((l) => ({ ...l })))
+  }, [latest?.id])
+
+  // 当 pendingJobId 对应的作业结束时，立即清理锁定并刷新歌词
+  useEffect(() => {
+    if (pendingJobId && pendingJobRow && !isJobActive(pendingJobRow.status)) {
+      setPendingJobId(null)
+      queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+      setSavedNotice(
+        pendingJobRow.status === 'succeeded' ? '字幕识别已完成并已自动刷新' : '字幕识别失败，请查看任务记录',
+      )
+    }
+  }, [pendingJobId, pendingJobRow, queryClient, taskId])
+
+  // 识别进行中时每 2 秒自动轮询
+  useEffect(() => {
+    if (!isTranscribing) return
+    const timer = window.setInterval(() => {
+      queryClient.invalidateQueries({ queryKey: ['jobs', { task_id: taskId }] })
+      queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [isTranscribing, queryClient, taskId])
+
   const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['jobs', { task_id: taskId }] })
     queryClient.invalidateQueries({ queryKey: ['workbench', taskId] })
     queryClient.invalidateQueries({ queryKey: ['task', taskId] })
     onChanged()
   }
 
   const runRecognition = async () => {
+    if (isTranscribing) return
+    setRecognizing(true)
+    setSavedNotice('WhisperX 正在识别中，完成后会自动刷新结果…')
     try {
-      await api.startLyrics(taskId, manualText.trim() ? { text: manualText.trim(), word_level: wordLevel } : { word_level: wordLevel })
-      setManualText('')
+      const res = await api.startLyrics(taskId, { word_level: false })
+      setPendingJobId(res.job_id)
       invalidate()
     } catch (lyricsError) {
+      setSavedNotice(null)
       alert(errorMessage(lyricsError))
+    } finally {
+      setRecognizing(false)
+    }
+  }
+
+  const handleSaveLines = async () => {
+    if (!latest || savingLines) return
+    setSavingLines(true)
+    setSavedNotice(null)
+    try {
+      const cleaned = draftLines
+        .map((l) => ({ ...l, text: l.text.trim() }))
+        .filter((l) => l.text.length > 0)
+      await api.reviseLyrics(taskId, latest.id, {
+        text: cleaned.map((l) => l.text).join('\n'),
+        lines: cleaned,
+      })
+      invalidate()
+      setSavedNotice('字幕修改已保存')
+    } catch (err) {
+      alert(errorMessage(err))
+    } finally {
+      setSavingLines(false)
     }
   }
 
@@ -118,129 +176,66 @@ export function LyricsPanel({ taskId, task, onChanged }: PanelProps) {
       </Card>
 
       <Card>
-        <CardHeader>
-          <CardTitle>歌词识别 / 对齐</CardTitle>
+        <CardHeader className="flex-row items-center justify-between gap-2">
+          <div>
+            <CardTitle>字幕识别</CardTitle>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              音频分析阶段默认自动识别并逐句切分；可直接修改任意一句字幕后点击保存。
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" disabled={isTranscribing} onClick={runRecognition}>
+              <MusicIcon className="size-4" />
+              {isTranscribing ? '识别中…' : latest ? '重新识别' : '开始识别'}
+            </Button>
+            {latest && (
+              <Button size="sm" disabled={savingLines} onClick={handleSaveLines}>
+                <SaveIcon className="size-4" />
+                {savingLines ? '保存中…' : '保存修改'}
+              </Button>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
-          <Textarea
-            value={manualText}
-            onChange={(event) => setManualText(event.target.value)}
-            placeholder="可选：粘贴歌词文本（留空则走语音识别）。纯音乐可跳过本步骤。"
-            className="min-h-24"
-          />
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-600">
-              <Switch checked={wordLevel} onCheckedChange={setWordLevel} />
-              尝试逐字时间
-            </label>
-            <Button onClick={runRecognition} className="ml-auto">
-              <MusicIcon />
-              识别 / 对齐
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {latest && (
-        <Card>
-          <CardHeader className="flex-row items-center justify-between">
-            <CardTitle>
-              歌词版本
-              <span className="ml-2 text-xs font-normal text-muted-foreground">
-                {latest.kind === 'manual' ? '人工' : '识别'} · 精度{' '}
-                {latest.alignment_precision === 'word' ? '逐字' : latest.alignment_precision === 'sentence' ? '句级' : '无'}
-              </span>
-            </CardTitle>
-            <Button variant="outline" size="sm" onClick={() => setEditing(latest)}>
-              修订
-            </Button>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {latest.alignment_precision !== 'word' && (
-              <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700">
-                当前为句级时间信息，动态逐字字幕仅在具备逐字时间信息时启用。
-              </p>
-            )}
+          {savedNotice && <p className="text-xs text-emerald-600">{savedNotice}</p>}
+          {latest && draftLines.length > 0 ? (
             <ul className="divide-y divide-slate-100 rounded-lg border">
-              {latest.lines.map((line, index) => (
+              {draftLines.map((line, index) => (
                 <li key={index} className="flex items-center gap-3 px-3 py-2 text-sm">
-                  <span className="w-32 shrink-0 font-mono text-xs text-slate-400">
+                  <button
+                    type="button"
+                    title="点击跳转到该时间点试听"
+                    onClick={() => {
+                      if (audioRef.current) {
+                        audioRef.current.currentTime = line.start_ms / 1000
+                        void audioRef.current.play()
+                      }
+                    }}
+                    className="w-32 shrink-0 text-left font-mono text-xs text-slate-500 hover:text-primary"
+                  >
                     {formatDuration(line.start_ms)} → {formatDuration(line.end_ms)}
-                  </span>
-                  <span className="min-w-0 flex-1">{line.text}</span>
+                  </button>
+                  <Input
+                    value={line.text}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setDraftLines((prev) =>
+                        prev.map((item, i) => (i === index ? { ...item, text: val } : item)),
+                      )
+                    }}
+                    className="h-8 flex-1 text-sm"
+                  />
                 </li>
               ))}
             </ul>
-            {task?.reference_audio_asset_id && (
-              <audio
-                controls
-                src={api.assetContentUrl(task.reference_audio_asset_id)}
-                className="w-full"
-              />
-            )}
-          </CardContent>
-        </Card>
-      )}
-
-      {!latest && (
-        <EmptyState title="尚无歌词" description="识别或粘贴歌词文本后，这里会显示逐句时间轴。" />
-      )}
-
-      {editing && (
-        <EditLyricsModal
-          taskId={taskId}
-          revision={editing}
-          onClose={() => setEditing(null)}
-          onSaved={invalidate}
-        />
-      )}
+          ) : (
+            <EmptyState
+              title="尚无识别字幕"
+              description="点击右上角「开始识别」自动通过本机 WhisperX 识别逐句字幕。"
+            />
+          )}
+        </CardContent>
+      </Card>
     </div>
-  )
-}
-
-function EditLyricsModal({
-  taskId,
-  revision,
-  onClose,
-  onSaved,
-}: {
-  taskId: string
-  revision: LyricsRevision
-  onClose: () => void
-  onSaved: () => void
-}) {
-  const [text, setText] = useState(revision.text)
-  const save = async () => {
-    try {
-      const lines = text.split('\n').filter((line) => line.trim()).map((line, index) => ({
-        start_ms: revision.lines[index]?.start_ms ?? index * 2000,
-        end_ms: revision.lines[index]?.end_ms ?? (index + 1) * 2000,
-        text: line.trim(),
-      }))
-      await api.reviseLyrics(taskId, revision.id, { text, lines })
-      onSaved()
-      onClose()
-    } catch (saveError) {
-      alert(errorMessage(saveError))
-    }
-  }
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>修订歌词</DialogTitle>
-          <DialogDescription>创建新版本，不覆盖识别结果。</DialogDescription>
-        </DialogHeader>
-        <Textarea
-          value={text}
-          onChange={(event) => setText(event.target.value)}
-          className="min-h-48"
-        />
-        <DialogFooter>
-          <Button variant="ghost" onClick={onClose}>取消</Button>
-          <Button onClick={save}>保存修订</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }
